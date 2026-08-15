@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _OBSID = re.compile(r"^\d{11}$")
+_WXT_ROLE_ALIASES = {
+    "pre_slew": "pre_pointed",
+    "post_slew": "post_pointed",
+}
 
 
 def _validate_name(value: str, field_name: str = "name") -> str:
@@ -59,10 +63,12 @@ class WXTObservation:
             raise ValueError("WXT obs_id must contain exactly 11 digits")
         if not cmos_id.isdigit() or not 1 <= int(cmos_id) <= 48:
             raise ValueError("WXT cmos_id must be an integer from 1 to 48")
-        if self.role not in {"pointed", "pre_slew", "post_slew"}:
+        role = _WXT_ROLE_ALIASES.get(self.role, self.role)
+        if role not in {"pointed", "pre_pointed", "post_pointed"}:
             raise ValueError("Unsupported WXT observation role")
         object.__setattr__(self, "obs_id", obs_id)
         object.__setattr__(self, "cmos_id", cmos_id)
+        object.__setattr__(self, "role", role)
 
 
 @dataclass(frozen=True)
@@ -86,13 +92,26 @@ class WXTSource:
             raise ValueError("At least one WXT observation is required")
         roles = [item.role for item in self.observations]
         if self.auto_obs:
-            if roles.count("pre_slew") != 1 or roles.count("post_slew") < 1:
+            pre = [item for item in self.observations if item.role == "pre_pointed"]
+            post = [item for item in self.observations if item.role == "post_pointed"]
+            if not pre or len(post) != 2 or len(pre) + len(post) != len(self.observations):
                 raise ValueError(
-                    "auto_obs requires exactly one pre_slew observation and at "
-                    "least one post_slew observation"
+                    "The current auto_obs adapter requires one or more "
+                    "pre_pointed entries and exactly two post_pointed entries"
+                )
+            if len({item.obs_id for item in pre}) != 1:
+                raise ValueError("All pre_pointed entries must use the same obs_id")
+            if len({item.obs_id for item in post}) != 1:
+                raise ValueError("Both post_pointed entries must use the same obs_id")
+            if {item.cmos_id for item in post} != {"14", "37"}:
+                raise ValueError(
+                    "The current WXT auto_obs pipeline is limited to "
+                    "post-pointed CMOS14 and CMOS37"
                 )
         elif any(role != "pointed" for role in roles):
             raise ValueError("Non-pointed roles require auto_obs=True")
+        elif len(self.observations) != 1:
+            raise ValueError("A normal pointed WXT job requires exactly one observation")
         if not str(self.t0).strip():
             raise ValueError("WXT t0 is required")
 
@@ -130,4 +149,3 @@ class FXTSource:
 
 def normalize_local_root(path: str) -> Path:
     return Path(path).expanduser().resolve()
-

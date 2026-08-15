@@ -1,0 +1,4 @@
+interface:
+  display_name: "Use eptools"
+  short_description: "Submit and manage EP WXT and FXT jobs"
+  default_prompt: "Use $use-eptools to submit and manage an Einstein Probe pipeline job safely."

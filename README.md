@@ -11,6 +11,9 @@ server and invokes the existing entrypoints.
 python -m pip install -e .
 ```
 
+See [docs/USAGE.md](docs/USAGE.md) for SSH configuration, all supported WXT
+and FXT input cases, interactive review states, recovery, and result download.
+
 ## Example
 
 ```python
@@ -49,4 +52,3 @@ For FXT, the server runner expects a derived image named
 `ep-fxt-pipeline:v1.30`. Build it on `server` from
 `docker/fxt-pipeline.Dockerfile`; it extends the existing `fxtsoft:v1.30`
 image instead of trying to install FXTDAS into the CentOS host.
-

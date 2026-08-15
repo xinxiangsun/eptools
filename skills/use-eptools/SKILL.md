@@ -1,0 +1,58 @@
+---
+name: use-eptools
+description: Use, configure, deploy, debug, or document the eptools Python client for remote Einstein Probe WXT and FXT processing. Trigger for EPPipelineClient, PipelineJob, WXTSource, FXTSource, epserver/server routing, WXT pointed or autonomous-follow-up inputs, pre-pointed/slew/post-pointed handling, FXT captcha or pile-up review, job resume, and result synchronization.
+---
+
+# Use eptools
+
+Operate `eptools` through its public Python API while preserving the WXT/FXT scientific pipeline contracts.
+
+## Start from the current checkout
+
+1. Record `git status`, branch, commit, and remotes before changing or deploying code.
+2. Read `../../docs/USAGE.md` completely for the current public API and case examples.
+3. Inspect `src/eptools/models.py`, `client.py`, `job.py`, and `_server_runner.py` when behavior matters; treat documentation as intent and code as the active contract.
+4. Confirm the two source pipeline revisions and server environments before a real job. Never assume a successful SSH connection proves WXTDAS/FXTDAS readiness.
+
+## Select the input case
+
+- Normal WXT: require exactly one `WXTObservation(..., role="pointed")`.
+- Autonomous-follow-up WXT: provide stable `pre_pointed` and `post_pointed` observations only. Do not invent a separate slew observation; the server discovers Level-1 `sl_uf.evt` files.
+- Current legacy auto-followup: require one pre obsid and exactly post CMOS14 plus CMOS37 from one after obsid. Reject other layouts instead of applying the hard-coded branch.
+- FXT: require source name, coordinates, ISO UTC T0, and Galactic NH in `10^22 cm^-2`. Treat a missing redshift as an explicit scientific assumption because the downstream fitter may use a fallback.
+
+Read [references/case-matrix.md](references/case-matrix.md) when selecting parameters or handling a paused job.
+
+## Submit and follow the state machine
+
+1. Construct one `EPPipelineClient`; use `HostProfile` when WXT and FXT need different keys.
+2. Submit one source per job with `submit_wxt` or `submit_fxt`.
+3. Call `wait()` and branch on its returned `state`:
+   - `awaiting_captcha`: call `download()`, inspect the newest captcha PNG, call `provide_captcha(code)`, then wait again.
+   - `needs_review`: download diagnostics, review the DS9 region or pile-up CSV, call `resume(review_file)`, then wait again.
+   - `completed`: download and validate products.
+   - `failed`: download logs and diagnose the named stage; do not label the source complete.
+4. Use `attach(job_id, pipeline=...)` to reconnect after restarting the local process.
+
+## Preserve safety and provenance
+
+- Never print, log, commit, or place SSH/EP passwords in request parameters. Pass credentials at runtime.
+- Verify SSH host keys; do not weaken Paramiko host-key policy to make a connection succeed.
+- Keep WXT on `epserver` with `epwxtinit`; keep FXT on `server` in the derived Docker image based on `fxtsoft:v1.30`.
+- Do not modify WXT/FXT scientific scripts merely to accommodate deployment. Change the eptools adapter unless the user explicitly authorizes a scientific-pipeline change.
+- Validate output manifests and scientific handoffs, not only process exit codes.
+- For WXT slew work, verify Level-1 events and attitude, calibrated columns, time references, GTIs, response holes, and segment ARFs.
+- For FXT, verify pile-up decisions, detector-specific responses, spectral-fit status, flux definition, redshift source, and upper-limit flags.
+
+## Validate changes
+
+Run:
+
+```bash
+python -m pytest -q
+python /path/to/skill-creator/scripts/quick_validate.py skills/use-eptools
+python -m pip wheel --no-deps --no-build-isolation . -w /tmp/eptools-wheel
+```
+
+Exercise request validation and state transitions locally. Run one pointed WXT source, one known-layout autonomous-follow-up WXT source, and one FXT source with the relevant pause/resume path before claiming end-to-end readiness.
+

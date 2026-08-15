@@ -53,3 +53,21 @@ def test_pileup_policy_ignores_header_only_csv(tmp_path):
     assert not runner.should_pause_for_pileup(
         str(tmp_path), {"review_pileup": "if_bright"}
     )
+
+
+def test_wxt_auto_observations_are_ordered_for_legacy_pipeline():
+    runner = load_runner()
+    source = {
+        "auto_obs": True,
+        "observations": [
+            {"obs_id": "01709277768", "cmos_id": "37", "role": "post_pointed"},
+            {"obs_id": "06800001692", "cmos_id": "32", "role": "pre_pointed"},
+            {"obs_id": "01709277768", "cmos_id": "14", "role": "post_pointed"},
+        ],
+    }
+    ordered = runner.ordered_wxt_observations(source)
+    assert [(item["obs_id"], item["cmos_id"]) for item in ordered] == [
+        ("06800001692", "32"),
+        ("01709277768", "14"),
+        ("01709277768", "37"),
+    ]

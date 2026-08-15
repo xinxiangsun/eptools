@@ -84,7 +84,7 @@ def run_wxt(job_dir, request, resume):
         os.makedirs(artifacts)
 
     catalog = os.path.join(work, "source.csv")
-    observations = source["observations"]
+    observations = ordered_wxt_observations(source)
     with open(catalog, "w") as handle:
         writer = csv.DictWriter(handle, fieldnames=[
             "name", "obs_id", "cmos_id", "ra", "dec", "pos_error", "T0_GCN",
@@ -136,6 +136,25 @@ def run_wxt(job_dir, request, resume):
         update_status(job_dir, "needs_review", "wxt_regions", "Upload the selected DS9 background region and resume.")
         return False
     return True
+
+
+def ordered_wxt_observations(source):
+    observations = list(source["observations"])
+    if not source.get("auto_obs"):
+        return observations
+    pre = [item for item in observations if item.get("role") in ("pre_pointed", "pre_slew")]
+    post = [item for item in observations if item.get("role") in ("post_pointed", "post_slew")]
+    by_cmos = dict((item["cmos_id"], item) for item in post)
+    if not pre or set(by_cmos) != {"14", "37"} or len(post) != 2:
+        raise ValueError(
+            "Legacy WXT auto_obs requires pre-pointed entries plus "
+            "post-pointed CMOS14 and CMOS37"
+        )
+    if len(set(item["obs_id"] for item in pre)) != 1:
+        raise ValueError("All pre-pointed entries must share one obs_id")
+    if len(set(item["obs_id"] for item in post)) != 1:
+        raise ValueError("Both post-pointed entries must share one obs_id")
+    return pre + [by_cmos["14"], by_cmos["37"]]
 
 
 def docker_command(job_dir, image, command):

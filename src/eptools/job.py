@@ -9,7 +9,13 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 
-_TERMINAL = {"completed", "failed", "cancelled", "needs_review"}
+_WAIT_RETURNS = {
+    "awaiting_captcha",
+    "needs_review",
+    "completed",
+    "failed",
+    "cancelled",
+}
 
 
 class PipelineJob:
@@ -32,7 +38,7 @@ class PipelineJob:
         started = time.monotonic()
         while True:
             status = self.status()
-            if status.get("state") in _TERMINAL:
+            if status.get("state") in _WAIT_RETURNS:
                 return status
             if timeout is not None and time.monotonic() - started > timeout:
                 raise TimeoutError(f"Timed out waiting for job {self.job_id}")
@@ -87,4 +93,3 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
