@@ -5,6 +5,15 @@ processing jobs over SSH. The scientific pipeline code remains unchanged: a
 small, Python-3.6-compatible runner creates an isolated workspace on the
 server and invokes the existing entrypoints.
 
+The server-side installation is shared, not stored in any user's home:
+
+- WXT: `/mnt/epdata_pipeline/software/eptools`
+- FXT: `/NFS/ep-pipeline/software/eptools`
+
+Jobs remain private under a username-specific directory in the shared job
+area. The default client reuses the deployed `CURRENT` pipeline revision and
+does not update shared code automatically.
+
 ## Installation
 
 ```bash
@@ -42,6 +51,17 @@ job.wait()
 job.download()
 ```
 
+A maintainer deploys a new runner and pipeline snapshot explicitly:
+
+```python
+maintainer = EPPipelineClient(
+    ssh_username="xxsun",
+    ssh_key="~/.ssh/id_ed25519_server_20260814",
+    auto_deploy=True,
+)
+print(maintainer.deploy(("wxt", "fxt")))
+```
+
 By default WXT is routed to the SSH alias `epserver`, while FXT is routed to
 `server`. The client uploads a versioned snapshot of the selected pipeline,
 submits one source per job, and downloads only files listed in the server-side
@@ -51,4 +71,6 @@ manifests.
 For FXT, the server runner expects a derived image named
 `ep-fxt-pipeline:v1.30`. Build it on `server` from
 `docker/fxt-pipeline.Dockerfile`; it extends the existing `fxtsoft:v1.30`
-image instead of trying to install FXTDAS into the CentOS host.
+image instead of trying to install FXTDAS into the CentOS host. MultiNest is
+built from a pinned upstream commit because Ubuntu 22.04 does not provide the
+previously assumed `libmultinest-dev` package.

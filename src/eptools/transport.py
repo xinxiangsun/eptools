@@ -11,6 +11,7 @@ import json
 import os
 import posixpath
 import stat
+import getpass
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -110,6 +111,13 @@ class SSHTransport:
     def home(self) -> str:
         return self.sftp.normalize(".")
 
+    def username(self) -> str:
+        self.connect()
+        active = self._client.get_transport()
+        if active is not None and active.get_username():
+            return active.get_username()
+        return self._connection_fields().get("username") or getpass.getuser()
+
     def exec(self, command: str, check: bool = True) -> Tuple[int, str, str]:
         self.connect()
         _stdin, stdout, stderr = self._client.exec_command(command)
@@ -120,7 +128,7 @@ class SSHTransport:
             raise RemoteCommandError(command, code, out, err)
         return code, out, err
 
-    def mkdir(self, remote_path: str) -> None:
+    def mkdir(self, remote_path: str, mode: Optional[int] = None) -> None:
         current = "/" if remote_path.startswith("/") else ""
         for part in remote_path.strip("/").split("/"):
             if not part:
@@ -130,6 +138,8 @@ class SSHTransport:
                 self.sftp.stat(current)
             except OSError:
                 self.sftp.mkdir(current)
+        if mode is not None:
+            self.sftp.chmod(remote_path, mode)
 
     def exists(self, remote_path: str) -> bool:
         try:
@@ -165,4 +175,3 @@ class SSHTransport:
     def get_file(self, remote_path: str, local_path: Path) -> None:
         local_path.parent.mkdir(parents=True, exist_ok=True)
         self.sftp.get(remote_path, str(local_path))
-

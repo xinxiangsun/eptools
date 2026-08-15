@@ -19,6 +19,17 @@ from .models import FXTSource, HostProfile, WXTSource, normalize_local_root
 from .transport import SSHTransport
 
 
+DEFAULT_REMOTE_INSTALL_ROOTS = {
+    "wxt": "/mnt/epdata_pipeline/software/eptools",
+    "fxt": "/NFS/ep-pipeline/software/eptools",
+}
+
+DEFAULT_REMOTE_JOB_ROOTS = {
+    "wxt": "/mnt/epdata_pipeline/eptools-jobs",
+    "fxt": "/NFS/ep-pipeline/jobs",
+}
+
+
 class EPPipelineClient:
     """Submit isolated WXT/FXT jobs to the configured SSH servers."""
 
@@ -32,10 +43,17 @@ class EPPipelineClient:
         hosts: Optional[Mapping[str, Union[str, HostProfile]]] = None,
         local_root: str = "~/research/eptools-results",
         local_pipeline_roots: Optional[Mapping[str, str]] = None,
-        remote_base: str = ".eptools",
-        auto_deploy: bool = True,
+        remote_base: Optional[str] = None,
+        auto_deploy: bool = False,
         fxt_image: str = "ep-fxt-pipeline:v1.30",
+        remote_install_roots: Optional[Mapping[str, str]] = None,
+        remote_job_roots: Optional[Mapping[str, str]] = None,
     ) -> None:
+        if remote_base is not None:
+            raise ValueError(
+                "remote_base is no longer supported because it deploys into a personal home; "
+                "use remote_install_roots and remote_job_roots with absolute shared paths"
+            )
         host_values = dict(hosts or {"wxt": "epserver", "fxt": "server"})
         self.hosts: Dict[str, HostProfile] = {}
         for pipeline in ("wxt", "fxt"):
@@ -62,7 +80,12 @@ class EPPipelineClient:
             "fxt": "/home/xinxiang/research/EFXT_FXT_data_processing",
         }
         self.local_pipeline_roots = {key: Path(value).expanduser().resolve() for key, value in roots.items()}
-        self.remote_base = remote_base.strip("/")
+        self.remote_install_roots = _validate_remote_roots(
+            "remote_install_roots", remote_install_roots or DEFAULT_REMOTE_INSTALL_ROOTS
+        )
+        self.remote_job_roots = _validate_remote_roots(
+            "remote_job_roots", remote_job_roots or DEFAULT_REMOTE_JOB_ROOTS
+        )
         self.auto_deploy = auto_deploy
         self.fxt_image = fxt_image
         self._remote_context: Dict[str, Dict[str, str]] = {}
@@ -129,7 +152,7 @@ class EPPipelineClient:
             raise ValueError("pipeline must be 'wxt' or 'fxt'")
         host = self.hosts[pipeline]
         with self._transport(host.alias) as transport:
-            remote_dir = posixpath.join(transport.home(), self.remote_base, "jobs", job_id)
+            remote_dir = posixpath.join(self._user_job_root(transport, pipeline), job_id)
             if not transport.exists(posixpath.join(remote_dir, "request.json")):
                 raise FileNotFoundError(f"Remote job does not exist: {job_id}")
         return PipelineJob(
@@ -142,8 +165,10 @@ class EPPipelineClient:
         host = self.hosts[pipeline]
         with self._transport(host.alias) as transport:
             context = self._ensure_remote_context(transport, pipeline, force=False)
-            remote_dir = posixpath.join(context["home"], self.remote_base, "jobs", job_id)
-            transport.mkdir(posixpath.join(remote_dir, "control"))
+            transport.mkdir(context["user_job_root"], mode=0o700)
+            remote_dir = posixpath.join(context["user_job_root"], job_id)
+            transport.mkdir(remote_dir, mode=0o700)
+            transport.mkdir(posixpath.join(remote_dir, "control"), mode=0o700)
             request = {
                 "schema_version": 1,
                 "job_id": job_id,
@@ -153,39 +178,83 @@ class EPPipelineClient:
                 "deployment": {
                     "pipeline_root": context["pipeline_root"],
                     "pipeline_revision": context["revision"],
+                    "wxt_init_script": context.get("wxt_init_script"),
                 },
             }
             transport.put_json(request, posixpath.join(remote_dir, "request.json"))
             if pipeline == "fxt":
+                transport.mkdir(posixpath.join(remote_dir, "private"), mode=0o700)
                 transport.put_json(
                     {"ep_username": self.ep_username, "ep_password": self.ep_password},
                     posixpath.join(remote_dir, "private", "secrets.json"),
                 )
-            self._launch(transport, remote_dir, resume=False)
+            self._launch(transport, pipeline, remote_dir, resume=False)
 
         local_dir = self.local_root / source["name"] / job_id
         return PipelineJob(self, job_id, pipeline, host.alias, remote_dir, local_dir)
 
     def _ensure_remote_context(self, transport: SSHTransport, pipeline: str, force: bool) -> Dict[str, str]:
-        cache_key = f"{transport.profile.alias}:{pipeline}"
+        install_root = self.remote_install_roots[pipeline]
+        job_base = self.remote_job_roots[pipeline]
+        username = _safe_username(transport.username())
+        user_job_root = posixpath.join(job_base, username)
+        cache_key = f"{transport.profile.alias}:{pipeline}:{install_root}:{user_job_root}"
         if not force and cache_key in self._remote_context:
             return self._remote_context[cache_key]
-        home = transport.home()
-        base = posixpath.join(home, self.remote_base)
+        if not transport.exists(install_root):
+            raise RuntimeError(
+                f"Shared install root does not exist on {transport.profile.alias}: {install_root}"
+            )
+        if not transport.exists(job_base):
+            raise RuntimeError(
+                f"Shared job root does not exist on {transport.profile.alias}: {job_base}"
+            )
         runner_local = Path(__file__).with_name("_server_runner.py")
-        runner_remote = posixpath.join(base, "bin", "runner.py")
+        runner_remote = posixpath.join(install_root, "bin", "runner.py")
         local_runner_sha = _sha256_file(runner_local)
         runner_marker = runner_remote + ".sha256"
         remote_runner_sha = transport.get_bytes(runner_marker).decode().strip() if transport.exists(runner_marker) else ""
         if force or remote_runner_sha != local_runner_sha:
-            transport.put_file(runner_local, runner_remote, mode=0o700)
-            transport.put_bytes((local_runner_sha + "\n").encode(), runner_marker, mode=0o600)
+            if not self.auto_deploy and not force:
+                raise RuntimeError(
+                    "The shared eptools runner is missing or outdated; ask the maintainer "
+                    "to call client.deploy(), or use auto_deploy=True with maintainer access"
+                )
+            transport.put_file(runner_local, runner_remote, mode=0o755)
+            transport.put_bytes((local_runner_sha + "\n").encode(), runner_marker, mode=0o644)
+
+        wxt_init_script = ""
+        if pipeline == "wxt":
+            init_local = Path(__file__).with_name("_wxt_init.sh")
+            wxt_init_script = posixpath.join(install_root, "bin", "wxt-init.sh")
+            init_marker = wxt_init_script + ".sha256"
+            local_init_sha = _sha256_file(init_local)
+            remote_init_sha = transport.get_bytes(init_marker).decode().strip() if transport.exists(init_marker) else ""
+            if force or remote_init_sha != local_init_sha:
+                if not self.auto_deploy and not force:
+                    raise RuntimeError(
+                        "The shared WXT initialization script is missing or outdated; "
+                        "ask the maintainer to call client.deploy()"
+                    )
+                transport.put_file(init_local, wxt_init_script, mode=0o755)
+                transport.put_bytes((local_init_sha + "\n").encode(), init_marker, mode=0o644)
 
         local_root = self.local_pipeline_roots[pipeline]
-        if not local_root.is_dir():
+        current_marker = posixpath.join(install_root, "pipelines", pipeline, "CURRENT")
+        if local_root.is_dir():
+            revision = _revision(local_root)
+        elif force or self.auto_deploy:
             raise FileNotFoundError(f"Local {pipeline.upper()} pipeline is missing: {local_root}")
-        revision = _revision(local_root)
-        pipeline_remote = posixpath.join(base, "pipelines", pipeline, revision)
+        elif transport.exists(current_marker):
+            revision = transport.get_bytes(current_marker).decode().strip()
+            if not revision or "/" in revision or revision in {".", ".."}:
+                raise RuntimeError(f"Invalid shared {pipeline.upper()} CURRENT revision marker")
+        else:
+            raise RuntimeError(
+                f"No shared {pipeline.upper()} deployment is selected and the local pipeline is missing; "
+                "ask the maintainer to call client.deploy()"
+            )
+        pipeline_remote = posixpath.join(install_root, "pipelines", pipeline, revision)
         marker = posixpath.join(pipeline_remote, ".eptools-deployed")
         if force or not transport.exists(marker):
             if not self.auto_deploy and not force:
@@ -195,10 +264,12 @@ class EPPipelineClient:
                 )
             self._upload_pipeline(transport, local_root, pipeline_remote, revision)
         context = {
-            "home": home,
+            "install_root": install_root,
+            "user_job_root": user_job_root,
             "runner": runner_remote,
             "pipeline_root": pipeline_remote,
             "revision": revision,
+            "wxt_init_script": wxt_init_script,
         }
         self._remote_context[cache_key] = context
         return context
@@ -213,18 +284,20 @@ class EPPipelineClient:
                         continue
                     tar.add(path, arcname=str(relative), recursive=False)
             remote_archive = remote_root + ".tar.gz"
-            transport.put_file(archive, remote_archive, mode=0o600)
+            transport.put_file(archive, remote_archive, mode=0o644)
             command = (
                 f"mkdir -p {shlex.quote(remote_root)} && "
                 f"tar -xzf {shlex.quote(remote_archive)} -C {shlex.quote(remote_root)} && "
                 f"printf '%s\\n' {shlex.quote(revision)} > {shlex.quote(posixpath.join(remote_root, '.eptools-deployed'))} && "
+                f"printf '%s\\n' {shlex.quote(revision)} > {shlex.quote(posixpath.join(posixpath.dirname(remote_root), 'CURRENT'))} && "
+                f"chmod -R a+rX {shlex.quote(remote_root)} && "
+                f"chmod 644 {shlex.quote(posixpath.join(posixpath.dirname(remote_root), 'CURRENT'))} && "
                 f"rm -f {shlex.quote(remote_archive)}"
             )
             transport.exec(command)
 
-    def _launch(self, transport: SSHTransport, remote_dir: str, resume: bool) -> None:
-        home = transport.home()
-        runner = posixpath.join(home, self.remote_base, "bin", "runner.py")
+    def _launch(self, transport: SSHTransport, pipeline: str, remote_dir: str, resume: bool) -> None:
+        runner = posixpath.join(self.remote_install_roots[pipeline], "bin", "runner.py")
         mode = "resume" if resume else "run"
         launch_log = posixpath.join(remote_dir, "runner-launch.log")
         command = (
@@ -232,6 +305,9 @@ class EPPipelineClient:
             f"> {shlex.quote(launch_log)} 2>&1 < /dev/null &"
         )
         transport.exec(command)
+
+    def _user_job_root(self, transport: SSHTransport, pipeline: str) -> str:
+        return posixpath.join(self.remote_job_roots[pipeline], _safe_username(transport.username()))
 
 
 def _sha256_file(path: Path) -> str:
@@ -265,3 +341,26 @@ def _tree_digest(root: Path) -> str:
 def _excluded(relative: Path) -> bool:
     blocked = {".git", "__pycache__", ".pytest_cache", "results", "data", "login_debug"}
     return any(part in blocked for part in relative.parts) or relative.suffix in {".pyc", ".pyo"}
+
+
+def _validate_remote_roots(name: str, roots: Mapping[str, str]) -> Dict[str, str]:
+    validated: Dict[str, str] = {}
+    for pipeline in ("wxt", "fxt"):
+        value = roots.get(pipeline)
+        if not value:
+            raise ValueError(f"Missing {name} mapping for {pipeline}")
+        value = str(value)
+        if not posixpath.isabs(value):
+            raise ValueError(f"{name}[{pipeline!r}] must be an absolute POSIX path")
+        normalized = posixpath.normpath(value)
+        if normalized == "/" or normalized.startswith("/home/"):
+            raise ValueError(f"{name}[{pipeline!r}] must be a shared non-home directory")
+        validated[pipeline] = normalized
+    return validated
+
+
+def _safe_username(username: str) -> str:
+    value = str(username or "").strip()
+    if not value or value in {".", ".."} or "/" in value:
+        raise ValueError("SSH username cannot be used as a remote job-directory name")
+    return value

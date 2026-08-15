@@ -67,7 +67,7 @@ class PipelineJob:
                 {"resume": True},
                 posixpath.join(self.remote_dir, "control", "continue.json"),
             )
-            self._client._launch(transport, self.remote_dir, resume=True)
+            self._client._launch(transport, self.pipeline, self.remote_dir, resume=True)
 
     def download(self, destination: Optional[str] = None) -> Path:
         target = Path(destination).expanduser().resolve() if destination else self.local_dir

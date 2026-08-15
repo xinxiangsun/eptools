@@ -123,15 +123,18 @@ def run_wxt(job_dir, request, resume):
 
     update_status(job_dir, "running", "wxt_pipeline")
     clobber = " --clobber" if request.get("options", {}).get("clobber") else ""
+    init_script = request.get("deployment", {}).get("wxt_init_script")
+    if not init_script or not os.path.isfile(init_script):
+        raise RuntimeError("Shared WXT initialization script is unavailable: %s" % init_script)
     script = (
-        "epwxtinit >/dev/null 2>&1; cd {pipeline}; "
+        "source {init_script} >/dev/null 2>&1; cd {pipeline}; "
         "python3 run_pipeline.py -n {name} -c {config}{clobber} && "
         "python3 run_analysis.py -n {name} -c {config}"
     ).format(
-        pipeline=shell_quote(pipeline), name=shell_quote(source["name"]),
+        init_script=shell_quote(init_script), pipeline=shell_quote(pipeline), name=shell_quote(source["name"]),
         config=shell_quote(config_path), clobber=clobber,
     )
-    run_logged(["bash", "-lic", script], pipeline, os.path.join(job_dir, "logs", "wxt.log"))
+    run_logged(["bash", "-lc", script], pipeline, os.path.join(job_dir, "logs", "wxt.log"))
     if review:
         update_status(job_dir, "needs_review", "wxt_regions", "Upload the selected DS9 background region and resume.")
         return False

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eptools"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local Python client for remote Einstein Probe WXT and FXT pipelines"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -15,6 +15,9 @@ test = ["pytest>=7"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+eptools = ["_wxt_init.sh"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -13,6 +13,7 @@ Operate `eptools` through its public Python API while preserving the WXT/FXT sci
 2. Read `../../docs/USAGE.md` completely for the current public API and case examples.
 3. Inspect `src/eptools/models.py`, `client.py`, `job.py`, and `_server_runner.py` when behavior matters; treat documentation as intent and code as the active contract.
 4. Confirm the two source pipeline revisions and server environments before a real job. Never assume a successful SSH connection proves WXTDAS/FXTDAS readiness.
+5. Keep server code in the configured shared install roots and jobs in the configured shared job roots. Never deploy eptools under a personal home directory.
 
 ## Select the input case
 
@@ -37,6 +38,8 @@ Read [references/case-matrix.md](references/case-matrix.md) when selecting param
 ## Preserve safety and provenance
 
 - Never print, log, commit, or place SSH/EP passwords in request parameters. Pass credentials at runtime.
+- Preserve the shared-install/private-job boundary: runner and pipeline snapshots are readable shared releases; each `<job-root>/<SSH-user>` directory is mode `0700`.
+- Leave `auto_deploy=False` for ordinary users. Only a maintainer with shared-directory write access should call `deploy()` or enable automatic deployment.
 - Verify SSH host keys; do not weaken Paramiko host-key policy to make a connection succeed.
 - Keep WXT on `epserver` with `epwxtinit`; keep FXT on `server` in the derived Docker image based on `fxtsoft:v1.30`.
 - Do not modify WXT/FXT scientific scripts merely to accommodate deployment. Change the eptools adapter unless the user explicitly authorizes a scientific-pipeline change.
@@ -55,4 +58,3 @@ python -m pip wheel --no-deps --no-build-isolation . -w /tmp/eptools-wheel
 ```
 
 Exercise request validation and state transitions locally. Run one pointed WXT source, one known-layout autonomous-follow-up WXT source, and one FXT source with the relevant pause/resume path before claiming end-to-end readiness.
-

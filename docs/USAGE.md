@@ -13,6 +13,17 @@
 
 每个任务只处理一个源，并拥有独立 UUID、工作目录、日志、状态文件和结果清单。FXT 的 Level-1 原始下载默认不随最终结果同步；如确有需要，传入 `options={"include_raw": True}`。
 
+服务端采用“共享程序、私有任务”布局，不依赖任何个人 home：
+
+| 内容 | WXT (`epserver`) | FXT (`server`) |
+|---|---|---|
+| runner 与 pipeline 快照 | `/mnt/epdata_pipeline/software/eptools` | `/NFS/ep-pipeline/software/eptools` |
+| 任务根目录 | `/mnt/epdata_pipeline/eptools-jobs/<SSH用户名>` | `/NFS/ep-pipeline/jobs/<SSH用户名>` |
+
+共享 runner、WXT 初始化脚本和 pipeline 快照对服务器用户只读；每个用户自己的任务目录固定为 `0700`。默认 `auto_deploy=False`，普通用户只复用管理员选定的 `CURRENT` 版本，不需要在本地克隆两套 pipeline，也不能意外覆盖共享程序。
+
+服务器账号还必须具备对应的系统权限：WXT 用户属于 `epdata_pipeline` 组，FXT 用户属于 `docker` 组。这里的组权限由服务器管理员配置，不应由客户端尝试提升。
+
 当前 WXT 自主后随适配器仍受旧 pipeline 限制：after 指向必须是同一个观测号的 CMOS14 和 CMOS37。原始 `sl_uf.evt` 不作为用户参数输入，而是由服务器根据 pre/after 观测号从 Level-1 自动寻找并校准。
 
 ## 2. 安装和 SSH 配置
@@ -63,6 +74,8 @@ client = EPPipelineClient(
     local_root="/home/xinxiang/research/eptools-results",
 )
 ```
+
+以上就是普通用户的配置方式；只要管理员已经完成共享部署，本地只需要安装 `eptools`、配置 SSH 登录和提供源参数。FXT 下载时再提供 EP 数据中心账号密码。
 
 如果两台服务器使用相同账号、密码或密钥，也可以使用简写：
 
@@ -276,11 +289,21 @@ if state["state"] == "completed":
 
 ## 10. 部署、失败和安全检查
 
-第一次运行前可以显式部署 runner 和 pipeline 快照：
+共享目录管理员在首次使用或发布新版本时显式部署 runner 和 pipeline 快照。部署者本地需要有两套 pipeline 仓库，并明确打开写入权限：
 
 ```python
-print(client.deploy(("wxt", "fxt")))
+maintainer = EPPipelineClient(
+    hosts={...},
+    local_pipeline_roots={
+        "wxt": "/home/xinxiang/research/EFXT_WXT_data_processing",
+        "fxt": "/home/xinxiang/research/EFXT_FXT_data_processing",
+    },
+    auto_deploy=True,
+)
+print(maintainer.deploy(("wxt", "fxt")))
 ```
+
+部署会写入版本化快照和 `CURRENT` 标记，但不会修改 WXT/FXT 仓库中的科学脚本。WXT 使用共享的 `bin/wxt-init.sh` 初始化 WXTDAS，不再依赖某个账号 `.bashrc` 中的 `epwxtinit` alias。旧参数 `remote_base` 已禁用，传入相对路径或 `/home/...` 会直接报错。
 
 FXT 还要求 `server` 上提前构建 `ep-fxt-pipeline:v1.30`。该镜像扩展服务器已有的 `fxtsoft:v1.30`，不能用宿主机 Conda 替代。
 
