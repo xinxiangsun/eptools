@@ -71,3 +71,10 @@ def test_wxt_auto_observations_are_ordered_for_legacy_pipeline():
         ("01709277768", "14"),
         ("01709277768", "37"),
     ]
+
+
+def test_bundled_wxt_init_does_not_depend_on_a_login_alias():
+    script = (RUNNER.parent / "_wxt_init.sh").read_text(encoding="utf-8")
+    assert "HEADAS=/mnt/soft/epwxtdas/" in script
+    assert "CALDB=/mnt/wxt_fm_caldb/caldb" in script
+    assert "epwxtinit" not in script
