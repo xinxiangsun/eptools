@@ -1,0 +1,133 @@
+"""Validated public request models."""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_OBSID = re.compile(r"^\d{11}$")
+
+
+def _validate_name(value: str, field_name: str = "name") -> str:
+    value = str(value).strip()
+    if not _SAFE_NAME.fullmatch(value):
+        raise ValueError(
+            f"{field_name} must start with an alphanumeric character and only "
+            "contain letters, digits, '.', '_' or '-'."
+        )
+    return value
+
+
+def _validate_coordinates(ra: float, dec: float) -> None:
+    if not math.isfinite(ra) or not 0.0 <= ra < 360.0:
+        raise ValueError("ra must be finite and in [0, 360) degrees")
+    if not math.isfinite(dec) or not -90.0 <= dec <= 90.0:
+        raise ValueError("dec must be finite and in [-90, 90] degrees")
+
+
+@dataclass(frozen=True)
+class HostProfile:
+    """SSH endpoint. Missing connection fields are loaded from ~/.ssh/config."""
+
+    alias: str
+    hostname: Optional[str] = None
+    port: Optional[int] = None
+    username: Optional[str] = None
+    key_filename: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        _validate_name(self.alias, "host alias")
+        if self.port is not None and not 1 <= self.port <= 65535:
+            raise ValueError("SSH port must be in [1, 65535]")
+
+
+@dataclass(frozen=True)
+class WXTObservation:
+    obs_id: str
+    cmos_id: str
+    role: str = "pointed"
+
+    def __post_init__(self) -> None:
+        obs_id = str(self.obs_id).strip()
+        cmos_id = str(self.cmos_id).strip()
+        if not _OBSID.fullmatch(obs_id):
+            raise ValueError("WXT obs_id must contain exactly 11 digits")
+        if not cmos_id.isdigit() or not 1 <= int(cmos_id) <= 48:
+            raise ValueError("WXT cmos_id must be an integer from 1 to 48")
+        if self.role not in {"pointed", "pre_slew", "post_slew"}:
+            raise ValueError("Unsupported WXT observation role")
+        object.__setattr__(self, "obs_id", obs_id)
+        object.__setattr__(self, "cmos_id", cmos_id)
+
+
+@dataclass(frozen=True)
+class WXTSource:
+    name: str
+    observations: Sequence[WXTObservation]
+    ra: float
+    dec: float
+    t0: str
+    auto_obs: bool = False
+    position_error: Optional[float] = None
+    nh_galactic: Optional[float] = None
+    redshift: Optional[float] = None
+    is_grb: bool = False
+    gbm_cover: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "name", _validate_name(self.name))
+        _validate_coordinates(float(self.ra), float(self.dec))
+        if not self.observations:
+            raise ValueError("At least one WXT observation is required")
+        roles = [item.role for item in self.observations]
+        if self.auto_obs:
+            if roles.count("pre_slew") != 1 or roles.count("post_slew") < 1:
+                raise ValueError(
+                    "auto_obs requires exactly one pre_slew observation and at "
+                    "least one post_slew observation"
+                )
+        elif any(role != "pointed" for role in roles):
+            raise ValueError("Non-pointed roles require auto_obs=True")
+        if not str(self.t0).strip():
+            raise ValueError("WXT t0 is required")
+
+    def to_dict(self) -> Dict[str, Any]:
+        data = asdict(self)
+        data["observations"] = [asdict(item) for item in self.observations]
+        return data
+
+
+@dataclass(frozen=True)
+class FXTSource:
+    name: str
+    ra: float
+    dec: float
+    t0: str
+    nh_galactic: float
+    redshift: Optional[float] = None
+    auto_obs: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "name", _validate_name(self.name))
+        _validate_coordinates(float(self.ra), float(self.dec))
+        if not str(self.t0).strip():
+            raise ValueError("FXT t0 is required for the archive query")
+        if not math.isfinite(float(self.nh_galactic)) or self.nh_galactic < 0:
+            raise ValueError("nh_galactic must be finite and non-negative")
+        if self.redshift is not None and (
+            not math.isfinite(float(self.redshift)) or self.redshift < 0
+        ):
+            raise ValueError("redshift must be finite and non-negative")
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def normalize_local_root(path: str) -> Path:
+    return Path(path).expanduser().resolve()
+
