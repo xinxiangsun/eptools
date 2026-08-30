@@ -21,6 +21,13 @@ STATES = {
 }
 
 
+def utc_now_iso():
+    # datetime.UTC is a 3.11+ alias of timezone.utc; this runner must stay
+    # 3.6-compatible, and now(timezone.utc) is the documented replacement
+    # for the utcnow() deprecation (3.12+). Works on Python 3.2 through 3.14+.
+    return datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def read_json(path):
     with open(path, "r") as handle:
         return json.load(handle)
@@ -39,6 +46,24 @@ def write_json(path, value, mode=None):
     os.rename(temporary, path)
 
 
+def safe_component(value, field):
+    # request.json fields must never contribute "..", separators or absolute
+    # paths to filesystem writes; treat them as untrusted on a shared server.
+    text = str(value)
+    if not text or text in (".", "..") or "/" in text or "\\" in text or "\x00" in text:
+        raise ValueError("Unsafe path component in %s: %r" % (field, text))
+    return text
+
+
+def within(base, *parts):
+    target = os.path.join(base, *parts)
+    real_base = os.path.realpath(base)
+    real_target = os.path.realpath(target)
+    if real_target != real_base and not real_target.startswith(real_base + os.sep):
+        raise ValueError("Refusing to touch path outside %s: %s" % (base, target))
+    return target
+
+
 def update_status(job_dir, state, stage=None, message=None, **extra):
     if state not in STATES:
         raise ValueError("Unknown state: %s" % state)
@@ -48,7 +73,7 @@ def update_status(job_dir, state, stage=None, message=None, **extra):
         "job_id": read_json(os.path.join(job_dir, "request.json"))["job_id"],
         "state": state,
         "stage": stage,
-        "updated_at": datetime.datetime.utcnow().isoformat() + "Z",
+        "updated_at": utc_now_iso(),
     })
     if message is not None:
         value["message"] = message
@@ -61,7 +86,7 @@ def run_logged(command, cwd, log_path, env=None):
     if not os.path.isdir(parent):
         os.makedirs(parent)
     with open(log_path, "a") as log:
-        log.write("\n[%s] command: %s\n" % (datetime.datetime.utcnow().isoformat(), " ".join(command)))
+        log.write("\n[%s] command: %s\n" % (utc_now_iso(), " ".join(command)))
         log.flush()
         result = subprocess.call(command, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, env=env)
     if result != 0:
@@ -76,6 +101,7 @@ def copy_pipeline(source, destination):
 
 def run_wxt(job_dir, request, resume):
     source = request["source"]
+    name = safe_component(source.get("name"), "source.name")
     work = os.path.join(job_dir, "work")
     pipeline = os.path.join(work, "pipeline")
     artifacts = os.path.join(job_dir, "artifacts")
@@ -92,7 +118,7 @@ def run_wxt(job_dir, request, resume):
         ])
         writer.writeheader()
         writer.writerow({
-            "name": source["name"],
+            "name": name,
             "obs_id": repr([item["obs_id"] for item in observations]),
             "cmos_id": repr([item["cmos_id"] for item in observations]),
             "ra": source["ra"], "dec": source["dec"],
@@ -117,7 +143,7 @@ def run_wxt(job_dir, request, resume):
     if resume:
         review_file = find_review_file(job_dir)
         if review_file:
-            destination = os.path.join(artifacts, "results", "user_back_regions", source["name"] + "_back_user.reg")
+            destination = within(artifacts, "results", name + "_back_user.reg")
             ensure_parent(destination)
             shutil.copy2(review_file, destination)
 
@@ -131,7 +157,7 @@ def run_wxt(job_dir, request, resume):
         "python3 run_pipeline.py -n {name} -c {config}{clobber} && "
         "python3 run_analysis.py -n {name} -c {config}"
     ).format(
-        init_script=shell_quote(init_script), pipeline=shell_quote(pipeline), name=shell_quote(source["name"]),
+        init_script=shell_quote(init_script), pipeline=shell_quote(pipeline), name=shell_quote(name),
         config=shell_quote(config_path), clobber=clobber,
     )
     run_logged(["bash", "-lc", script], pipeline, os.path.join(job_dir, "logs", "wxt.log"))
@@ -175,6 +201,7 @@ def docker_command(job_dir, image, command):
 
 def run_fxt(job_dir, request, resume):
     source = request["source"]
+    name = safe_component(source.get("name"), "source.name")
     options = request.get("options", {})
     image = options.get("fxt_image", "ep-fxt-pipeline:v1.30")
     work = os.path.join(job_dir, "work")
@@ -190,7 +217,7 @@ def run_fxt(job_dir, request, resume):
         writer = csv.DictWriter(handle, fieldnames=["name", "best_ra", "best_dec", "T0", "nH_Galactic", "z", "auto_obs"])
         writer.writeheader()
         writer.writerow({
-            "name": source["name"], "best_ra": source["ra"], "best_dec": source["dec"],
+            "name": name, "best_ra": source["ra"], "best_dec": source["dec"],
             "T0": source["t0"], "nH_Galactic": source["nh_galactic"],
             "z": source.get("redshift"), "auto_obs": int(bool(source.get("auto_obs"))),
         })
@@ -219,7 +246,7 @@ def run_fxt(job_dir, request, resume):
         wrapper = os.path.join(work, "fxt_download_wrapper.py")
         write_download_wrapper(wrapper)
         run_logged(
-            docker_command(job_dir, image, "python /job/work/fxt_download_wrapper.py -n %s" % shell_quote(source["name"])),
+            docker_command(job_dir, image, "python /job/work/fxt_download_wrapper.py -n %s" % shell_quote(name)),
             pipeline, os.path.join(job_dir, "logs", "fxt-download.log"),
         )
         redact_and_remove_secrets(config_path, secrets_path)
@@ -232,7 +259,7 @@ def run_fxt(job_dir, request, resume):
     for script in stages:
         label = os.path.splitext(script)[0]
         update_status(job_dir, "running", label)
-        command = "python %s -n %s" % (shell_quote(script), shell_quote(source["name"]))
+        command = "python %s -n %s" % (shell_quote(script), shell_quote(name))
         run_logged(
             docker_command(job_dir, image, command), pipeline,
             os.path.join(job_dir, "logs", "fxt-%s.log" % label),
@@ -388,7 +415,7 @@ def create_manifest(job_dir, request):
     files.append({"path": os.path.relpath(path, job_dir).replace(os.sep, "/"), "size": os.path.getsize(path), "sha256": sha256(path)})
     manifest = {
         "schema_version": 1, "job_id": request["job_id"], "pipeline": request["pipeline"],
-        "created_at": datetime.datetime.utcnow().isoformat() + "Z", "files": sorted(files, key=lambda item: item["path"]),
+        "created_at": utc_now_iso(), "files": sorted(files, key=lambda item: item["path"]),
     }
     write_json(os.path.join(job_dir, "manifest.json"), manifest, 0o600)
 
@@ -424,7 +451,7 @@ def main():
     parser.add_argument("mode", choices=["run", "resume"])
     parser.add_argument("--job-dir", required=True)
     args = parser.parse_args()
-    job_dir = os.path.abspath(args.job_dir)
+    job_dir = os.path.realpath(args.job_dir)
     request = read_json(os.path.join(job_dir, "request.json"))
     if request.get("schema_version") != 1:
         raise ValueError("Unsupported request schema")

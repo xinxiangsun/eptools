@@ -1,6 +1,10 @@
 import importlib.util
 import json
+import re
+import warnings
 from pathlib import Path
+
+import pytest
 
 
 RUNNER = Path(__file__).parents[1] / "src" / "eptools" / "_server_runner.py"
@@ -21,6 +25,42 @@ def test_status_write_is_atomic_and_preserves_job_id(tmp_path):
     runner.update_status(str(tmp_path), "running", "test")
     assert json.loads((tmp_path / "status.json").read_text())["state"] == "running"
     assert not list(tmp_path.glob("status.json.tmp.*"))
+
+
+def test_safe_component_rejects_path_escapes():
+    runner = load_runner()
+    for bad in ("", ".", "..", "a/b", "..\\x", "n\x00me", "/abs"):
+        with pytest.raises(ValueError):
+            runner.safe_component(bad, "test")
+    assert runner.safe_component("EP260809a", "test") == "EP260809a"
+
+
+def test_within_blocks_symlink_escape(tmp_path):
+    runner = load_runner()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    base = tmp_path / "base"
+    (base / "results").mkdir(parents=True)
+    (base / "results" / "link").symlink_to(outside)
+    assert runner.within(str(base), "results", "ok.reg") == str(base / "results" / "ok.reg")
+    with pytest.raises(ValueError):
+        runner.within(str(base), "results", "link", "escape.reg")
+
+
+def test_run_wxt_rejects_unsafe_source_name_before_writing(tmp_path):
+    runner = load_runner()
+    request = {"source": {"name": "../evil"}, "deployment": {"pipeline_root": "/tmp/unused"}}
+    with pytest.raises(ValueError):
+        runner.run_wxt(str(tmp_path), request, False)
+    assert not list(tmp_path.iterdir())
+
+
+def test_utc_now_iso_matches_legacy_format_without_deprecation():
+    runner = load_runner()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        stamp = runner.utc_now_iso()
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z", stamp)
 
 
 def test_manifest_excludes_level1_by_default(tmp_path):

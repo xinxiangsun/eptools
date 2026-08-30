@@ -16,7 +16,7 @@ class UploadTransport:
         assert local_path.is_file()
         assert mode == 0o644
 
-    def exec(self, command):
+    def run(self, command):
         self.command = command
 
 

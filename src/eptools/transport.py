@@ -118,7 +118,9 @@ class SSHTransport:
             return active.get_username()
         return self._connection_fields().get("username") or getpass.getuser()
 
-    def exec(self, command: str, check: bool = True) -> Tuple[int, str, str]:
+    def run(self, command: str, check: bool = True) -> Tuple[int, str, str]:
+        """Run a command on the remote server; callers pre-quote interpolated
+        values with shlex.quote before the string reaches this method."""
         self.connect()
         _stdin, stdout, stderr = self._client.exec_command(command)
         out = stdout.read().decode("utf-8", errors="replace")

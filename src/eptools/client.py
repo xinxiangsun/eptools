@@ -299,7 +299,7 @@ class EPPipelineClient:
                 f"chmod 644 {shlex.quote(posixpath.join(posixpath.dirname(remote_root), 'CURRENT'))} && "
                 f"rm -f {shlex.quote(remote_archive)}"
             )
-            transport.exec(command)
+            transport.run(command)
 
     def _launch(self, transport: SSHTransport, pipeline: str, remote_dir: str, resume: bool) -> None:
         runner = posixpath.join(self.remote_install_roots[pipeline], "bin", "runner.py")
@@ -309,7 +309,7 @@ class EPPipelineClient:
             f"nohup python3 {shlex.quote(runner)} {mode} --job-dir {shlex.quote(remote_dir)} "
             f"> {shlex.quote(launch_log)} 2>&1 < /dev/null &"
         )
-        transport.exec(command)
+        transport.run(command)
 
     def _user_job_root(self, transport: SSHTransport, pipeline: str) -> str:
         return posixpath.join(self.remote_job_roots[pipeline], _safe_username(transport.username()))
