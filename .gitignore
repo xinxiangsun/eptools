@@ -4,6 +4,7 @@ __pycache__/
 .venv/
 dist/
 build/
+/docs/_build/
 *.egg-info/
 .coverage
 

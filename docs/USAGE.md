@@ -67,7 +67,7 @@ Python 中用 `import eptools`。从源码安装时，可在仓库根目录运�
 
 在 `~/.ssh/config` 使用私下发放的地址和端口，每台主机可有自己的用户名和密钥。
 
-```sshconfig
+```text
 Host epserver
   HostName <WXT 服务器地址>
   Port <WXT SSH 端口>

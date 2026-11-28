@@ -20,6 +20,16 @@ The Python import name is `eptools`. To install from a local checkout, run
 See [docs/USAGE.md](docs/USAGE.md) for SSH configuration, all supported WXT
 and FXT input cases, interactive review states, recovery, and result download.
 
+## Documentation build
+
+Read the Docs builds the Sphinx site from `.readthedocs.yaml`. To build the
+same HTML locally:
+
+```bash
+python -m pip install -r docs/requirements.txt
+python -m sphinx -W -n -b html docs docs/_build/html
+```
+
 ## Example
 
 Replace the synthetic source values with your observation parameters.
