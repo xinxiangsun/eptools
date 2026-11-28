@@ -7,3 +7,11 @@ build/
 *.egg-info/
 .coverage
 
+# local agent/tool state, never shipped
+.hermes/
+.mimosa/
+.zcode/
+
+# Local pipeline notebook may contain private host settings and credentials.
+/tests/pipeline.ipynb
+

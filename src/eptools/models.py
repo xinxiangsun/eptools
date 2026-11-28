@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
@@ -17,7 +17,13 @@ _WXT_ROLE_ALIASES = {
 }
 
 
+def _is_blank(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
 def _validate_name(value: str, field_name: str = "name") -> str:
+    if _is_blank(value):
+        raise ValueError(f"{field_name} is required")
     value = str(value).strip()
     if not _SAFE_NAME.fullmatch(value):
         raise ValueError(
@@ -28,6 +34,12 @@ def _validate_name(value: str, field_name: str = "name") -> str:
 
 
 def _validate_coordinates(ra: float, dec: float) -> None:
+    if _is_blank(ra):
+        raise ValueError("ra is required")
+    if _is_blank(dec):
+        raise ValueError("dec is required")
+    ra = float(ra)
+    dec = float(dec)
     if not math.isfinite(ra) or not 0.0 <= ra < 360.0:
         raise ValueError("ra must be finite and in [0, 360) degrees")
     if not math.isfinite(dec) or not -90.0 <= dec <= 90.0:
@@ -43,6 +55,7 @@ class HostProfile:
     port: Optional[int] = None
     username: Optional[str] = None
     key_filename: Optional[str] = None
+    password: Optional[str] = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         _validate_name(self.alias, "host alias")
@@ -63,7 +76,7 @@ class WXTObservation:
             raise ValueError("WXT obs_id must contain exactly 11 digits")
         if not cmos_id.isdigit() or not 1 <= int(cmos_id) <= 48:
             raise ValueError("WXT cmos_id must be an integer from 1 to 48")
-        role = _WXT_ROLE_ALIASES.get(self.role, self.role)
+        role = "pointed" if _is_blank(self.role) else _WXT_ROLE_ALIASES.get(self.role, self.role)
         if role not in {"pointed", "pre_pointed", "post_pointed"}:
             raise ValueError("Unsupported WXT observation role")
         object.__setattr__(self, "obs_id", obs_id)
@@ -82,12 +95,12 @@ class WXTSource:
     position_error: Optional[float] = None
     nh_galactic: Optional[float] = None
     redshift: Optional[float] = None
-    is_grb: bool = False
-    gbm_cover: bool = False
+    is_grb: Optional[bool] = False
+    gbm_cover: Optional[bool] = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _validate_name(self.name))
-        _validate_coordinates(float(self.ra), float(self.dec))
+        _validate_coordinates(self.ra, self.dec)
         if not self.observations:
             raise ValueError("At least one WXT observation is required")
         roles = [item.role for item in self.observations]
@@ -112,8 +125,8 @@ class WXTSource:
             raise ValueError("Non-pointed roles require auto_obs=True")
         elif len(self.observations) != 1:
             raise ValueError("A normal pointed WXT job requires exactly one observation")
-        if not str(self.t0).strip():
-            raise ValueError("WXT t0 is required")
+        if _is_blank(self.t0):
+            raise ValueError("WXT t0 (T0_GCN) is required")
 
     def to_dict(self) -> Dict[str, Any]:
         data = asdict(self)
@@ -127,21 +140,24 @@ class FXTSource:
     ra: float
     dec: float
     t0: str
-    nh_galactic: float
+    nh_galactic: Optional[float] = None
     redshift: Optional[float] = None
     auto_obs: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "name", _validate_name(self.name))
-        _validate_coordinates(float(self.ra), float(self.dec))
-        if not str(self.t0).strip():
-            raise ValueError("FXT t0 is required for the archive query")
-        if not math.isfinite(float(self.nh_galactic)) or self.nh_galactic < 0:
-            raise ValueError("nh_galactic must be finite and non-negative")
-        if self.redshift is not None and (
-            not math.isfinite(float(self.redshift)) or self.redshift < 0
-        ):
-            raise ValueError("redshift must be finite and non-negative")
+        _validate_coordinates(self.ra, self.dec)
+        if _is_blank(self.t0):
+            raise ValueError("FXT t0 (T0) is required for the archive query")
+        for field in ("nh_galactic", "redshift"):
+            value = getattr(self, field)
+            if _is_blank(value):
+                object.__setattr__(self, field, None)
+            else:
+                number = float(value)
+                if not math.isfinite(number) or number < 0:
+                    raise ValueError(f"{field} must be finite and non-negative")
+                object.__setattr__(self, field, number)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

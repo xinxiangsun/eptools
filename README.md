@@ -7,7 +7,7 @@ server and invokes the existing entrypoints.
 
 The server-side installation is shared, not stored in any user's home:
 
-- WXT: `/mnt/epdata_pipeline/software/eptools`
+- WXT: `/mnt/eptools/software`
 - FXT: `/NFS/ep-pipeline/software/eptools`
 
 Jobs remain private under a username-specific directory in the shared job
@@ -17,8 +17,11 @@ does not update shared code automatically.
 ## Installation
 
 ```bash
-python -m pip install -e .
+python -m pip install eptatools
 ```
+
+The Python import name is `eptools`. To install from a local checkout, run
+`python -m pip install -e .` from the repository root.
 
 See [docs/USAGE.md](docs/USAGE.md) for SSH configuration, all supported WXT
 and FXT input cases, interactive review states, recovery, and result download.
@@ -26,38 +29,33 @@ and FXT input cases, interactive review states, recovery, and result download.
 ## Example
 
 ```python
-from eptools import EPPipelineClient, FXTSource
+from getpass import getpass
+from eptools import EPPipelineClient
 
-client = EPPipelineClient(
-    ssh_username="xxsun",
-    ssh_key="~/.ssh/id_ed25519_server_20260814",
-    ep_username="your_ep_account",
-    ep_password="your_ep_password",
+client = EPPipelineClient(input("SSH username: "), getpass("SSH password: "))
+params = client.parameters(
+    "wxt",
+    name="EP260809a",
+    obs_id=["06800001692"], cmos_id=["32"],
+    ra=328.573, dec=17.607, T0_GCN="2026-08-09T00:38:21.800",
+    nH_Galactic=None, z=None,
 )
-
-job = client.submit_fxt(
-    FXTSource(
-        name="EP260809a",
-        ra=328.5792,
-        dec=17.6023,
-        t0="2026-08-09T00:38:21.800",
-        nh_galactic=0.0,
-        redshift=None,
-    )
-)
-
-print(job.status())
-job.wait()
-job.download()
+job = client.submit(params)
+print(job.job_id)
+state = client.status(job)
+print(state)
+if state["state"] == "completed":
+    print(client.download(job))
 ```
 
 A maintainer deploys a new runner and pipeline snapshot explicitly:
 
 ```python
 maintainer = EPPipelineClient(
-    ssh_username="xxsun",
-    ssh_key="~/.ssh/id_ed25519_server_20260814",
-    auto_deploy=True,
+    local_pipeline_roots={
+        "wxt": input("Local WXT checkout: "),
+        "fxt": input("Local FXT checkout: "),
+    },
 )
 print(maintainer.deploy(("wxt", "fxt")))
 ```
@@ -68,9 +66,7 @@ submits one source per job, and downloads only files listed in the server-side
 result manifest. Credentials are kept out of request files and result
 manifests.
 
-For FXT, the server runner expects a derived image named
-`ep-fxt-pipeline:v1.30`. Build it on `server` from
-`docker/fxt-pipeline.Dockerfile`; it extends the existing `fxtsoft:v1.30`
-image instead of trying to install FXTDAS into the CentOS host. MultiNest is
-built from a pinned upstream commit because Ubuntu 22.04 does not provide the
-previously assumed `libmultinest-dev` package.
+For FXT, build `ep-fxt-pipeline:v2.0` on `server` from
+`docker/fxt-pipeline.Dockerfile`. The image extends `fxtsoft:v2.0`, initializes
+HEASoft on startup and uses the matching FXT CALDB v2.0. MultiNest is built from
+a pinned upstream commit. See the [deployment instructions](docs/USAGE.md#10-部署失败和安全检查).

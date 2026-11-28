@@ -123,15 +123,16 @@ def run_wxt(job_dir, request, resume):
             "cmos_id": repr([item["cmos_id"] for item in observations]),
             "ra": source["ra"], "dec": source["dec"],
             "pos_error": source.get("position_error"), "T0_GCN": source["t0"],
-            "GRB": int(bool(source.get("is_grb"))),
-            "GBM_cover": int(bool(source.get("gbm_cover"))),
+            "GRB": None if source.get("is_grb") is None else int(bool(source["is_grb"])),
+            "GBM_cover": None if source.get("gbm_cover") is None else int(bool(source["gbm_cover"])),
             "nH_Galactic": source.get("nh_galactic"),
             "auto_obs": int(bool(source.get("auto_obs"))), "z": source.get("redshift"),
         })
 
     with open(os.path.join(pipeline, "config.json"), "r") as handle:
         config = json.load(handle)
-    config["paths"]["results_dir"] = os.path.join(artifacts, "results")
+    # EFXT WXT analysis appends relative paths directly to results_dir.
+    config["paths"]["results_dir"] = os.path.join(artifacts, "results", "")
     config["paths"]["data_csv"] = catalog
     config["execution"]["num_procs"] = 1
     config["execution"]["max_procs_rerun"] = 1
@@ -152,12 +153,15 @@ def run_wxt(job_dir, request, resume):
     init_script = request.get("deployment", {}).get("wxt_init_script")
     if not init_script or not os.path.isfile(init_script):
         raise RuntimeError("Shared WXT initialization script is unavailable: %s" % init_script)
+    python_site = os.path.join(os.path.dirname(os.path.dirname(init_script)), "python")
     script = (
-        "source {init_script} >/dev/null 2>&1; cd {pipeline}; "
+        "source {init_script} >/dev/null && cd {pipeline} && "
+        "export PYTHONPATH={python_site}${{PYTHONPATH:+:$PYTHONPATH}} && "
         "python3 run_pipeline.py -n {name} -c {config}{clobber} && "
         "python3 run_analysis.py -n {name} -c {config}"
     ).format(
-        init_script=shell_quote(init_script), pipeline=shell_quote(pipeline), name=shell_quote(name),
+        init_script=shell_quote(init_script), python_site=shell_quote(python_site),
+        pipeline=shell_quote(pipeline), name=shell_quote(name),
         config=shell_quote(config_path), clobber=clobber,
     )
     run_logged(["bash", "-lc", script], pipeline, os.path.join(job_dir, "logs", "wxt.log"))
@@ -189,13 +193,19 @@ def ordered_wxt_observations(source):
 def docker_command(job_dir, image, command):
     uid = str(os.getuid())
     gid = str(os.getgid())
+    caldb_version = "v1.30" if image.endswith(":v1.30") else "v2.0"
+    shell_mode = "-lc" if caldb_version == "v1.30" else "-c"
+    container_home = "/job/work/home"
+    container_workdir = container_home + "/eptatools"
+    pipeline_mount = os.path.join(job_dir, "work", "pipeline") + ":" + container_workdir
     return [
         "docker", "run", "--rm", "--user", uid + ":" + gid,
-        "-e", "HOME=/job/work/home", "-e", "MPLCONFIGDIR=/job/work/matplotlib",
+        "-e", "HOME=" + container_home, "-e", "MPLCONFIGDIR=/job/work/matplotlib",
         "-e", "FXT_CONFIG=/job/work/fxt.config.json",
         "-v", job_dir + ":/job", "-v", "/NFS/fxtdata:/root/fxtdata",
-        "-v", "/NFS/CALDB/FXT_CALDB_v1.30:/caldb:ro",
-        "-w", "/job/work/pipeline", image, "bash", "-lc", command,
+        "-v", pipeline_mount,
+        "--mount", "type=bind,src=/NFS/CALDB/FXT_CALDB_%s,dst=/caldb,readonly" % caldb_version,
+        "-w", container_workdir, image, "bash", shell_mode, command,
     ]
 
 
@@ -203,7 +213,7 @@ def run_fxt(job_dir, request, resume):
     source = request["source"]
     name = safe_component(source.get("name"), "source.name")
     options = request.get("options", {})
-    image = options.get("fxt_image", "ep-fxt-pipeline:v1.30")
+    image = options.get("fxt_image", "ep-fxt-pipeline:v2.0")
     work = os.path.join(job_dir, "work")
     pipeline = os.path.join(work, "pipeline")
     artifacts = os.path.join(job_dir, "artifacts")
@@ -218,7 +228,7 @@ def run_fxt(job_dir, request, resume):
         writer.writeheader()
         writer.writerow({
             "name": name, "best_ra": source["ra"], "best_dec": source["dec"],
-            "T0": source["t0"], "nH_Galactic": source["nh_galactic"],
+            "T0": source["t0"], "nH_Galactic": source.get("nh_galactic"),
             "z": source.get("redshift"), "auto_obs": int(bool(source.get("auto_obs"))),
         })
 
@@ -282,6 +292,7 @@ import sys
 import time
 
 JOB = "/job"
+PIPELINE = os.getcwd()
 
 def write_status(state, stage, message=None):
     status_path = os.path.join(JOB, "status.json")
@@ -296,7 +307,7 @@ def write_status(state, stage, message=None):
     os.replace(temporary, status_path)
 
 def remote_input(prompt=""):
-    debug = os.path.join(JOB, "work", "pipeline", "login_debug")
+    debug = os.path.join(PIPELINE, "login_debug")
     captcha_dir = os.path.join(JOB, "artifacts", "captcha")
     os.makedirs(captcha_dir, exist_ok=True)
     if os.path.isdir(debug):
@@ -335,8 +346,8 @@ def remote_input(prompt=""):
     return code
 
 builtins.input = remote_input
-sys.argv[0] = "/job/work/pipeline/download_level1.py"
-runpy.run_path(sys.argv[0], run_name="__main__")
+sys.path.insert(0, PIPELINE)
+runpy.run_path(os.path.join(PIPELINE, "download_level1.py"), run_name="__main__")
 '''
     with open(path, "w") as handle:
         handle.write(content)

@@ -17,6 +17,18 @@ def load_runner():
     return module
 
 
+@pytest.mark.parametrize("version, shell_mode", [("v2.0", "-c"), ("v1.30", "-lc")])
+def test_fxt_container_uses_the_matching_caldb(version, shell_mode):
+    runner = load_runner()
+    image = f"ep-fxt-pipeline:{version}"
+    command = runner.docker_command("/jobs/example", image, "fxtchain -V")
+    assert f"type=bind,src=/NFS/CALDB/FXT_CALDB_{version},dst=/caldb,readonly" in command
+    assert "HOME=/job/work/home" in command
+    assert "/jobs/example/work/pipeline:/job/work/home/eptatools" in command
+    assert command[command.index("-w") + 1] == "/job/work/home/eptatools"
+    assert command[-4:] == [image, "bash", shell_mode, "fxtchain -V"]
+
+
 def test_status_write_is_atomic_and_preserves_job_id(tmp_path):
     runner = load_runner()
     (tmp_path / "request.json").write_text(
@@ -25,6 +37,34 @@ def test_status_write_is_atomic_and_preserves_job_id(tmp_path):
     runner.update_status(str(tmp_path), "running", "test")
     assert json.loads((tmp_path / "status.json").read_text())["state"] == "running"
     assert not list(tmp_path.glob("status.json.tmp.*"))
+
+
+def test_wxt_config_works_with_efxt_analysis_path_concatenation(tmp_path, monkeypatch):
+    runner = load_runner()
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "config.json").write_text(json.dumps({"paths": {}, "execution": {}, "region": {}}))
+    init_script = tmp_path / "wxt-init.sh"
+    init_script.touch()
+    job = tmp_path / "job"
+    job.mkdir()
+    request = {
+        "job_id": "job-1", "pipeline": "wxt",
+        "source": {
+            "name": "EP260809a", "ra": 328.573, "dec": 17.607, "t0": "2026-08-09T00:38:21.800",
+            "observations": [{"obs_id": "06800001692", "cmos_id": "32"}],
+        },
+        "deployment": {"pipeline_root": str(snapshot), "wxt_init_script": str(init_script)},
+    }
+    (job / "request.json").write_text(json.dumps(request))
+
+    def check_paths(*args):
+        config = json.loads((job / "work" / "wxt.config.json").read_text())
+        relative = "EP260809a/06800001692_32/ep06800001692wxt32po_cl.evt"
+        assert config["paths"]["results_dir"] + relative == str(job / "artifacts" / "results" / relative)
+
+    monkeypatch.setattr(runner, "run_logged", check_paths)
+    assert runner.run_wxt(str(job), request, resume=False)
 
 
 def test_safe_component_rejects_path_escapes():

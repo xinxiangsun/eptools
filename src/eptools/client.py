@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -15,18 +16,25 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence, Union
 
 from .job import PipelineJob
-from .models import FXTSource, HostProfile, WXTSource, normalize_local_root
+from .models import (
+    FXTSource, HostProfile, WXTObservation, WXTSource, _is_blank, normalize_local_root,
+)
 from .transport import SSHTransport
 
 
 DEFAULT_REMOTE_INSTALL_ROOTS = {
-    "wxt": "/mnt/epdata_pipeline/software/eptools",
+    "wxt": "/mnt/eptools/software",
     "fxt": "/NFS/ep-pipeline/software/eptools",
 }
 
 DEFAULT_REMOTE_JOB_ROOTS = {
-    "wxt": "/mnt/epdata_pipeline/eptools-jobs",
+    "wxt": "/mnt/eptools/jobs",
     "fxt": "/NFS/ep-pipeline/jobs",
+}
+
+_EFXT_COLUMNS = {
+    "wxt": {"T0_GCN": "t0", "pos_error": "position_error", "GRB": "is_grb", "GBM_cover": "gbm_cover"},
+    "fxt": {"T0": "t0", "best_ra": "ra", "best_dec": "dec"},
 }
 
 
@@ -45,7 +53,7 @@ class EPPipelineClient:
         local_pipeline_roots: Optional[Mapping[str, str]] = None,
         remote_base: Optional[str] = None,
         auto_deploy: bool = False,
-        fxt_image: str = "ep-fxt-pipeline:v1.30",
+        fxt_image: str = "ep-fxt-pipeline:v2.0",
         remote_install_roots: Optional[Mapping[str, str]] = None,
         remote_job_roots: Optional[Mapping[str, str]] = None,
     ) -> None:
@@ -70,16 +78,16 @@ class EPPipelineClient:
                 port=profile.port,
                 username=profile.username or ssh_username,
                 key_filename=profile.key_filename or ssh_key,
+                password=profile.password,
             )
         self.ssh_password = ssh_password
         self.ep_username = ep_username
         self.ep_password = ep_password
         self.local_root = normalize_local_root(local_root)
-        roots = local_pipeline_roots or {
-            "wxt": "/home/xinxiang/research/EFXT_WXT_data_processing",
-            "fxt": "/home/xinxiang/research/EFXT_FXT_data_processing",
+        self.local_pipeline_roots = {
+            key: Path(value).expanduser().resolve()
+            for key, value in (local_pipeline_roots or {}).items()
         }
-        self.local_pipeline_roots = {key: Path(value).expanduser().resolve() for key, value in roots.items()}
         self.remote_install_roots = _validate_remote_roots(
             "remote_install_roots", remote_install_roots or DEFAULT_REMOTE_INSTALL_ROOTS
         )
@@ -88,11 +96,11 @@ class EPPipelineClient:
         )
         self.auto_deploy = auto_deploy
         self.fxt_image = fxt_image
-        self._remote_context: Dict[str, Dict[str, str]] = {}
 
     def _transport(self, host_alias: str) -> SSHTransport:
         profile = next(item for item in self.hosts.values() if item.alias == host_alias)
-        return SSHTransport(profile, password=self.ssh_password)
+        password = self.ssh_password if profile.password is None else profile.password
+        return SSHTransport(profile, password=password)
 
     def submit_wxt(
         self,
@@ -125,12 +133,97 @@ class EPPipelineClient:
             {"review_pileup": review_pileup, "fxt_image": self.fxt_image, **dict(options or {})},
         )
 
-    def submit(self, pipeline: str, source, **kwargs) -> PipelineJob:
+    @staticmethod
+    def parameters(pipeline: str, **values: Any) -> Union[WXTSource, FXTSource]:
+        """Validate source parameters locally. Coordinates are in degrees and t0 is ISO UTC.
+
+        Accepts EFXT catalog columns or public model field names. Optional
+        metadata accepts None or a blank string. nH_Galactic is in 10^22 cm^-2.
+        """
+        if pipeline not in _EFXT_COLUMNS:
+            raise ValueError("pipeline must be 'wxt' or 'fxt'")
+        aliases = {"nH_Galactic": "nh_galactic", "z": "redshift", **_EFXT_COLUMNS[pipeline]}
+        for column, field in aliases.items():
+            if column in values:
+                if field in values:
+                    raise ValueError(f"Use either {column} or {field}")
+                values[field] = values.pop(column)
+
+        for field in ("position_error", "nh_galactic", "redshift"):
+            if field in values:
+                value = values[field]
+                values[field] = None if _is_blank(value) else float(value)
+        for field in ("auto_obs", "is_grb", "gbm_cover"):
+            if field in values:
+                values[field] = _catalog_flag(field, values[field])
+
+        if pipeline == "wxt":
+            observations = values.pop("observations", None)
+            if "obs_id" in values or "cmos_id" in values:
+                if not _is_blank(observations):
+                    raise ValueError("Use either observations or obs_id and cmos_id")
+                obs_ids = _catalog_ids(values.pop("obs_id", None), "obs_id")
+                cmos_ids = _catalog_ids(values.pop("cmos_id", None), "cmos_id")
+                if len(obs_ids) != len(cmos_ids):
+                    raise ValueError("obs_id and cmos_id must have the same length")
+                roles = ["pointed"] * len(obs_ids)
+                if values.get("auto_obs") and len(obs_ids) >= 3:
+                    roles = ["pre_pointed"] * (len(obs_ids) - 2) + ["post_pointed"] * 2
+                observations = [
+                    WXTObservation(obs_id, cmos_id, role)
+                    for obs_id, cmos_id, role in zip(obs_ids, cmos_ids, roles)
+                ]
+            return WXTSource(
+                observations=[
+                    item if isinstance(item, WXTObservation) else WXTObservation(**item)
+                    for item in (() if _is_blank(observations) else observations)
+                ],
+                **values,
+            )
+        return FXTSource(**values)
+
+    def submit(
+        self,
+        pipeline: Union[str, WXTSource, FXTSource],
+        source: Optional[Union[WXTSource, FXTSource]] = None,
+        **kwargs,
+    ) -> PipelineJob:
+        """Submit prepared parameters, or pass an explicit pipeline and source."""
+        if source is None and isinstance(pipeline, (WXTSource, FXTSource)):
+            source = pipeline
+            pipeline = "wxt" if isinstance(source, WXTSource) else "fxt"
+        if source is None:
+            raise TypeError("submit requires prepared source parameters")
         if pipeline == "wxt":
             return self.submit_wxt(source, **kwargs)
         if pipeline == "fxt":
             return self.submit_fxt(source, **kwargs)
         raise ValueError("pipeline must be 'wxt' or 'fxt'")
+
+    def status(
+        self, job: Union[PipelineJob, str], *, pipeline: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Return the current remote status. A job ID requires its pipeline name."""
+        return self._job_handle(job, pipeline).status()
+
+    def download(
+        self,
+        job: Union[PipelineJob, str],
+        destination: Optional[str] = None,
+        *,
+        pipeline: Optional[str] = None,
+    ) -> Path:
+        """Download the manifest's files and return the local directory."""
+        return self._job_handle(job, pipeline).download(destination)
+
+    def _job_handle(self, job: Union[PipelineJob, str], pipeline: Optional[str]) -> PipelineJob:
+        if isinstance(job, PipelineJob):
+            if pipeline is not None and pipeline != job.pipeline:
+                raise ValueError(f"Job {job.job_id} belongs to the {job.pipeline} pipeline")
+            return job
+        if pipeline is None:
+            raise ValueError("pipeline is required when using a job ID")
+        return self.attach(job, pipeline)
 
     def deploy(self, pipelines: Sequence[str] = ("wxt", "fxt")) -> Dict[str, str]:
         deployed: Dict[str, str] = {}
@@ -194,13 +287,18 @@ class EPPipelineClient:
         return PipelineJob(self, job_id, pipeline, host.alias, remote_dir, local_dir)
 
     def _ensure_remote_context(self, transport: SSHTransport, pipeline: str, force: bool) -> Dict[str, str]:
+        can_deploy = force or self.auto_deploy
+        local_root = None
+        if can_deploy:
+            local_root = self.local_pipeline_roots.get(pipeline)
+            if local_root is None:
+                raise ValueError(f"Deployment requires local_pipeline_roots[{pipeline!r}]")
+            if not local_root.is_dir():
+                raise FileNotFoundError(f"Local {pipeline.upper()} pipeline directory is missing: {local_root}")
         install_root = self.remote_install_roots[pipeline]
         job_base = self.remote_job_roots[pipeline]
         username = _safe_username(transport.username())
         user_job_root = posixpath.join(job_base, username)
-        cache_key = f"{transport.profile.alias}:{pipeline}:{install_root}:{user_job_root}"
-        if not force and cache_key in self._remote_context:
-            return self._remote_context[cache_key]
         if not transport.exists(install_root):
             raise RuntimeError(
                 f"Shared install root does not exist on {transport.profile.alias}: {install_root}"
@@ -209,7 +307,7 @@ class EPPipelineClient:
             raise RuntimeError(
                 f"Shared job root does not exist on {transport.profile.alias}: {job_base}"
             )
-        if force or self.auto_deploy:
+        if can_deploy:
             transport.mkdir(install_root, mode=0o2755)
             transport.mkdir(posixpath.join(install_root, "bin"), mode=0o2755)
             transport.mkdir(posixpath.join(install_root, "pipelines"), mode=0o2755)
@@ -244,31 +342,28 @@ class EPPipelineClient:
                 transport.put_file(init_local, wxt_init_script, mode=0o755)
                 transport.put_bytes((local_init_sha + "\n").encode(), init_marker, mode=0o644)
 
-        local_root = self.local_pipeline_roots[pipeline]
         current_marker = posixpath.join(install_root, "pipelines", pipeline, "CURRENT")
-        if local_root.is_dir():
+        if local_root is not None:
             revision = _revision(local_root)
-        elif force or self.auto_deploy:
-            raise FileNotFoundError(f"Local {pipeline.upper()} pipeline is missing: {local_root}")
         elif transport.exists(current_marker):
             revision = transport.get_bytes(current_marker).decode().strip()
             if not revision or "/" in revision or revision in {".", ".."}:
                 raise RuntimeError(f"Invalid shared {pipeline.upper()} CURRENT revision marker")
         else:
             raise RuntimeError(
-                f"No shared {pipeline.upper()} deployment is selected and the local pipeline is missing; "
+                f"No shared {pipeline.upper()} deployment is selected; "
                 "ask the maintainer to call client.deploy()"
             )
         pipeline_remote = posixpath.join(install_root, "pipelines", pipeline, revision)
         marker = posixpath.join(pipeline_remote, ".eptools-deployed")
         if force or not transport.exists(marker):
-            if not self.auto_deploy and not force:
+            if local_root is None:
                 raise RuntimeError(
                     f"{pipeline.upper()} pipeline revision {revision} is not deployed; "
                     "call client.deploy() or set auto_deploy=True"
                 )
             self._upload_pipeline(transport, local_root, pipeline_remote, revision)
-        context = {
+        return {
             "install_root": install_root,
             "user_job_root": user_job_root,
             "runner": runner_remote,
@@ -276,8 +371,6 @@ class EPPipelineClient:
             "revision": revision,
             "wxt_init_script": wxt_init_script,
         }
-        self._remote_context[cache_key] = context
-        return context
 
     def _upload_pipeline(self, transport: SSHTransport, root: Path, remote_root: str, revision: str) -> None:
         with tempfile.TemporaryDirectory(prefix="eptools-deploy-") as tmp:
@@ -313,6 +406,29 @@ class EPPipelineClient:
 
     def _user_job_root(self, transport: SSHTransport, pipeline: str) -> str:
         return posixpath.join(self.remote_job_roots[pipeline], _safe_username(transport.username()))
+
+
+def _catalog_flag(field: str, value: Any) -> Optional[bool]:
+    if _is_blank(value):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+    if value in (0, "0"):
+        return False
+    if value in (1, "1"):
+        return True
+    raise ValueError(f"{field} must be 0, 1, or blank")
+
+
+def _catalog_ids(value: Any, field: str) -> Sequence[Any]:
+    if _is_blank(value):
+        raise ValueError(f"{field} is required")
+    if isinstance(value, str) and value.strip().startswith(("[", "(")):
+        try:
+            value = ast.literal_eval(value.strip())
+        except (SyntaxError, ValueError) as exc:
+            raise ValueError(f"{field} must contain valid observation or detector IDs") from exc
+    return value if isinstance(value, (list, tuple)) else [value]
 
 
 def _sha256_file(path: Path) -> str:

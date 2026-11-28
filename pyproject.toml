@@ -3,8 +3,8 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "eptools"
-version = "0.3.0"
+name = "eptatools"
+version = "0.4.0"
 description = "Local Python client for remote Einstein Probe WXT and FXT pipelines"
 readme = "README.md"
 requires-python = ">=3.9"

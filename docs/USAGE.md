@@ -1,5 +1,45 @@
 # eptools 使用手册
 
+## 四步提交和取回结果
+
+安装 `eptools` 并配置 SSH 后，只需使用 `EPPipelineClient`。以下是一个 WXT 定点观测示例。
+
+```python
+from getpass import getpass
+from eptools import EPPipelineClient
+
+client = EPPipelineClient(input("服务器用户名："), getpass("服务器密码："))
+
+# 1. 输入参数
+params = client.parameters(
+    "wxt",
+    name="EP260809a",
+    obs_id=["06800001692"], cmos_id=["32"],
+    ra=328.573, dec=17.607, T0_GCN="2026-08-09T00:38:21.800",
+    nH_Galactic=None, z=None,
+)
+# 2. 提交后记下任务 ID
+job = client.submit(params)
+print(job.job_id)
+# 3. 查询一次，处理期间可反复查询
+state = client.status(job)
+print(state)
+# 4. 完成后下载
+if state["state"] == "completed":
+    print(client.download(job, "~/eptools-results/EP260809a"))
+```
+
+`parameters()` 可直接接收 EFXT 源表列名，也保留原有 Python 字段名。可空字段接受 `None` 或空字符串。表中的坐标和位置误差用度，时间用 ISO UTC，`nH_Galactic` 用 `10^22 cm^-2`。
+
+| 流程 | 必填 EFXT 列 | 可空 EFXT 列 |
+| --- | --- | --- |
+| WXT | `name`、`obs_id`、`cmos_id`、`ra`、`dec`、`T0_GCN` | `pos_error`、`nH_Galactic`、`z`、`GRB`、`GBM_cover`、`auto_obs` |
+| FXT | `name`、`best_ra`、`best_dec`、`T0` | `nH_Galactic`、`z`、`auto_obs` |
+
+WXT 的 `obs_id` 和 `cmos_id` 可传等长列表；自主后随的源表按转动前、转动后的顺序排列，后两项仍须符合现有 CMOS14/37 约定。`auto_obs` 留空按普通观测处理。FXT 的 `nH_Galactic` 留空会原样传入源表，EFXT 在光谱拟合时采用 `0.0`；`z` 留空时采用该快照的拟合配置。FXT 数据中心凭据通过构造客户端时的 `ep_username`、`ep_password` 提供。
+
+重新打开 Python 后，可通过 `client.status(job_id, pipeline="wxt")` 和 `client.download(job_id, pipeline="wxt")` 继续。需要验证码或人工审核时，使用本手册相应章节的任务操作。
+
 ## 1. 当前能力与边界
 
 `eptools` 在本地提供一个 `EPPipelineClient`，通过 SSH 将单个源的参数发送到服务器，运行现有 WXT 或 FXT pipeline，并同步结果。它不改写两套 pipeline 的科学算法。
@@ -9,7 +49,7 @@
 | Pipeline | SSH 名称 | 服务端环境 |
 |---|---|---|
 | WXT | `epserver` | 登录 shell 中运行 `epwxtinit` |
-| FXT | `server` | Docker 镜像 `ep-fxt-pipeline:v1.30`，基于 `fxtsoft:v1.30` |
+| FXT | `server` | Docker 镜像 `ep-fxt-pipeline:v2.0`，基于 `fxtsoft:v2.0` 并配套 CALDB v2.0 |
 
 每个任务只处理一个源，并拥有独立 UUID、工作目录、日志、状态文件和结果清单。FXT 的 Level-1 原始下载默认不随最终结果同步；如确有需要，传入 `options={"include_raw": True}`。
 
@@ -17,61 +57,60 @@
 
 | 内容 | WXT (`epserver`) | FXT (`server`) |
 |---|---|---|
-| runner 与 pipeline 快照 | `/mnt/epdata_pipeline/software/eptools` | `/NFS/ep-pipeline/software/eptools` |
-| 任务根目录 | `/mnt/epdata_pipeline/eptools-jobs/<SSH用户名>` | `/NFS/ep-pipeline/jobs/<SSH用户名>` |
+| runner 与 pipeline 快照 | `/mnt/eptools/software` | `/NFS/ep-pipeline/software/eptools` |
+| 任务根目录 | `/mnt/eptools/jobs/<SSH用户名>` | `/NFS/ep-pipeline/jobs/<SSH用户名>` |
 
 共享 runner、WXT 初始化脚本和 pipeline 快照对服务器用户只读；每个用户自己的任务目录固定为 `0700`。默认 `auto_deploy=False`，普通用户只复用管理员选定的 `CURRENT` 版本，不需要在本地克隆两套 pipeline，也不能意外覆盖共享程序。
 
 服务器账号还必须具备对应的系统权限：WXT 用户属于 `epdata_pipeline` 组，FXT 用户属于 `docker` 组。这里的组权限由服务器管理员配置，不应由客户端尝试提升。
+
+在 `epserver` 上，部署、建目录和提交测试任务等写操作须事先获得用户批准。`/mnt/epdata_pipeline` 整棵目录禁止改动，WXT 从那里读取观测数据。创建和部署 `/mnt/eptools` 后，新提交和 `attach()` 默认查询新任务目录，历史任务留在原目录。
 
 当前 WXT 自主后随适配器仍受旧 pipeline 限制：after 指向必须是同一个观测号的 CMOS14 和 CMOS37。原始 `sl_uf.evt` 不作为用户参数输入，而是由服务器根据 pre/after 观测号从 Level-1 自动寻找并校准。
 
 ## 2. 安装和 SSH 配置
 
 ```bash
-cd /home/xinxiang/research/eptools
-python -m pip install -e .
+python -m pip install eptatools
 ```
 
-推荐在 `~/.ssh/config` 保留：
+Python 中用 `import eptools`。从源码安装时，可在仓库根目录运行 `python -m pip install -e .`。
+
+在 `~/.ssh/config` 使用私下发放的地址和端口，每台主机可有自己的用户名和密钥。
 
 ```sshconfig
 Host epserver
-  HostName 101.201.57.201
-  Port 15022
-  User xxsun
-  IdentityFile ~/.ssh/id_ed25519_ep
-  IdentitiesOnly yes
+  HostName <WXT 服务器地址>
+  Port <WXT SSH 端口>
+  User <WXT SSH 用户名>
 
 Host server
-  HostName 59.110.153.48
-  Port 2222
-  User xxsun
-  IdentityFile ~/.ssh/id_ed25519_server_20260814
-  IdentitiesOnly yes
+  HostName <FXT 服务器地址>
+  Port <FXT SSH 端口>
+  User <FXT SSH 用户名>
 ```
 
-分别使用不同密钥时，通过 `HostProfile` 明确传入：
+一个客户端可以用两套 SSH 凭据。通过 `HostProfile` 按服务器分别输入：
 
 ```python
+from getpass import getpass
 from eptools import EPPipelineClient, HostProfile
 
 client = EPPipelineClient(
     hosts={
         "wxt": HostProfile(
             alias="epserver",
-            username="xxsun",
-            key_filename="~/.ssh/id_ed25519_ep",
+            username=input("WXT 服务器用户名："),
+            password=getpass("WXT 服务器密码："),
         ),
         "fxt": HostProfile(
             alias="server",
-            username="xxsun",
-            key_filename="~/.ssh/id_ed25519_server_20260814",
+            username=input("FXT 服务器用户名："),
+            password=getpass("FXT 服务器密码："),
         ),
     },
-    ep_username="EP数据中心账号",
-    ep_password="EP数据中心密码",
-    local_root="/home/xinxiang/research/eptools-results",
+    ep_username=input("EP 数据中心用户名："),
+    ep_password=getpass("EP 数据中心密码："),
 )
 ```
 
@@ -90,6 +129,21 @@ client = EPPipelineClient(
 ```
 
 SSH 密钥与密码用于登录服务器；`ep_username`、`ep_password` 只用于 FXT 数据中心下载。不要把真实密码写进脚本、Notebook、Git 或任务参数文件。建议在运行时通过 `getpass` 或密码管理器传入。
+
+### 远端科研 Python 环境
+
+`epserver` 上手动初始化用 `epwxtinit`。通过非交互 SSH 执行时，先加载服务端共享的 `bin/wxt-init.sh`，再通过所选 Conda 环境调用 Python。初始化脚本会提供 HEASoft 和 PyXspec 所需的环境变量，Python 版本由 Conda 环境决定。
+
+以 `xxsun@epserver` 为例，以下命令只检查 Python 和 PyXspec，无需提交数据处理任务。
+
+```bash
+source /mnt/eptools/software/bin/wxt-init.sh && \
+  conda run -n fxtpipe python -c 'import sys, xspec; print(sys.version.split()[0]); print(xspec.Xset.version)'
+```
+
+远端原生科研任务的接入设计将 `conda_env` 作为每个服务器账号的可选配置，支持远端环境名或绝对前缀。`fxtpipe` 是上述账号的实测配置值。若非交互 shell 找不到 Conda，配置还应允许指定远端 Conda 可执行文件的绝对路径。预检与任务须采用同一初始化顺序，并在提交前暴露找不到环境、Python 版本不满足要求或依赖无法导入的问题。
+
+当前 `HostProfile` 尚未接入这些字段。`submit_fxt()` 仍使用 FXT 服务器上的容器及其 Python，宿主机 Conda 配置用于在 `epserver` 上直接执行的科研任务。
 
 ## 3. 通用任务生命周期
 
@@ -230,7 +284,7 @@ if state["state"] == "completed":
 
 ## 7. FXT：普通源和自动 pile-up 判断
 
-FXT 查询数据中心需要源名、坐标、T0、银河系吸收；红移可以缺失，但科学拟合可能使用 pipeline 的回退红移，必须在结果中确认：
+FXT 查询数据中心需要源名、坐标和 T0。银河系吸收和红移可以缺失，拟合结果受 EFXT 回退值和配置影响。
 
 ```python
 from eptools import FXTSource
@@ -289,23 +343,33 @@ if state["state"] == "completed":
 
 ## 10. 部署、失败和安全检查
 
-共享目录管理员在首次使用或发布新版本时显式部署 runner 和 pipeline 快照。部署者本地需要有两套 pipeline 仓库，并明确打开写入权限：
+共享目录管理员在首次使用或发布新版本时显式部署 runner 和 pipeline 快照。只需在 `local_pipeline_roots` 提供本次部署对应的仓库路径。普通提交每次读取服务器的 `CURRENT`。
 
 ```python
 maintainer = EPPipelineClient(
-    hosts={...},
     local_pipeline_roots={
-        "wxt": "/home/xinxiang/research/EFXT_WXT_data_processing",
-        "fxt": "/home/xinxiang/research/EFXT_FXT_data_processing",
+        "wxt": input("本地 WXT 仓库路径："),
+        "fxt": input("本地 FXT 仓库路径："),
     },
-    auto_deploy=True,
 )
 print(maintainer.deploy(("wxt", "fxt")))
 ```
 
 部署会写入版本化快照和 `CURRENT` 标记，但不会修改 WXT/FXT 仓库中的科学脚本。WXT 使用共享的 `bin/wxt-init.sh` 初始化 WXTDAS，不再依赖某个账号 `.bashrc` 中的 `epwxtinit` alias。旧参数 `remote_base` 已禁用，传入相对路径或 `/home/...` 会直接报错。
 
-FXT 还要求 `server` 上提前构建 `ep-fxt-pipeline:v1.30`。该镜像扩展服务器已有的 `fxtsoft:v1.30`，不能用宿主机 Conda 替代。
+WXT runner 将 `/mnt/eptools/software/python` 加入 WXT 任务的 Python 搜索路径。共享依赖须与服务器实际使用的 Python ABI 匹配。`epserver` 的 Python 3.6 使用 Shapely 1.8.5.post1 的 `cp36m` wheel 和 `dataclasses` 0.8。该目录的设置作用于 WXT 批处理，交互科研所用的 Conda 环境可独立配置。
+
+FXT 管理员需在 `server` 上先构建派生镜像，再部署配套的 runner。通过仓库根目录运行以下构建命令。
+
+```bash
+docker build -f docker/fxt-pipeline.Dockerfile -t ep-fxt-pipeline:v2.0 docker
+```
+
+镜像基于 `fxtsoft:v2.0`，启动时加载 HEASoft。runner 将服务器上的 `/NFS/CALDB/FXT_CALDB_v2.0` 只读挂载到 `/caldb`。使用旧 `:v1.30` 镜像标签的任务仍配套 v1.30 CALDB，续跑时沿用原任务的镜像设置。 [EP-FXT 版本说明](https://epfxt.ihep.ac.cn/ftl/das/latest)
+
+在 `server` 上，配置了 `epfxtinit` 的账号可用它进入 FXTSoft 基础容器做交互分析。`xxsun` 的别名已确认使用 `fxtsoft:v2.0` 和 CALDB v2.0。自动任务使用派生镜像，以获得数据下载和拟合阶段所需的 Playwright、BaySpec 和 PyMultiNest。
+
+FXT 容器的默认工作目录是 `~/eptatools`。交互容器以 `root` 运行时使用 `/root/eptatools`。自动任务使用私有 `HOME`，将服务器上该任务的 `work/pipeline` 挂载到容器的 `/job/work/home/eptatools`。已有任务可从原来的服务器目录继续运行。
 
 任务失败时：
 

@@ -39,9 +39,10 @@ Read [references/case-matrix.md](references/case-matrix.md) when selecting param
 
 - Never print, log, commit, or place SSH/EP passwords in request parameters. Pass credentials at runtime.
 - Preserve the shared-install/private-job boundary: runner and pipeline snapshots are readable shared releases; each `<job-root>/<SSH-user>` directory is mode `0700`.
+- On `epserver`, request explicit user approval before filesystem changes, including test jobs. Use `/mnt/eptools` for WXT deployments and jobs. Treat `/mnt/epdata_pipeline` as read-only.
 - Leave `auto_deploy=False` for ordinary users. Only a maintainer with shared-directory write access should call `deploy()` or enable automatic deployment.
 - Verify SSH host keys; do not weaken Paramiko host-key policy to make a connection succeed.
-- Keep WXT on `epserver` with `epwxtinit`; keep FXT on `server` in the derived Docker image based on `fxtsoft:v1.30`.
+- Keep WXT on `epserver` with `epwxtinit`. Run new FXT jobs on `server` in `ep-fxt-pipeline:v2.0`, paired with CALDB v2.0.
 - Do not modify WXT/FXT scientific scripts merely to accommodate deployment. Change the eptools adapter unless the user explicitly authorizes a scientific-pipeline change.
 - Validate output manifests and scientific handoffs, not only process exit codes.
 - For WXT slew work, verify Level-1 events and attitude, calibrated columns, time references, GTIs, response holes, and segment ARFs.
