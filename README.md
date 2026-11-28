@@ -5,14 +5,8 @@ processing jobs over SSH. The scientific pipeline code remains unchanged: a
 small, Python-3.6-compatible runner creates an isolated workspace on the
 server and invokes the existing entrypoints.
 
-The server-side installation is shared, not stored in any user's home:
-
-- WXT: `/mnt/eptools/software`
-- FXT: `/NFS/ep-pipeline/software/eptools`
-
-Jobs remain private under a username-specific directory in the shared job
-area. The default client reuses the deployed `CURRENT` pipeline revision and
-does not update shared code automatically.
+Jobs use isolated working directories. The client selects the deployed
+`CURRENT` pipeline snapshot.
 
 ## Installation
 
@@ -28,6 +22,8 @@ and FXT input cases, interactive review states, recovery, and result download.
 
 ## Example
 
+Replace the synthetic source values with your observation parameters.
+
 ```python
 from getpass import getpass
 from eptools import EPPipelineClient
@@ -35,9 +31,9 @@ from eptools import EPPipelineClient
 client = EPPipelineClient(input("SSH username: "), getpass("SSH password: "))
 params = client.parameters(
     "wxt",
-    name="EP260809a",
-    obs_id=["06800001692"], cmos_id=["32"],
-    ra=328.573, dec=17.607, T0_GCN="2026-08-09T00:38:21.800",
+    name="example-source",
+    obs_id=["00000000001"], cmos_id=["32"],
+    ra=123.45, dec=-12.3, T0_GCN="2000-01-01T00:00:00.000",
     nH_Galactic=None, z=None,
 )
 job = client.submit(params)
@@ -60,11 +56,8 @@ maintainer = EPPipelineClient(
 print(maintainer.deploy(("wxt", "fxt")))
 ```
 
-By default WXT is routed to the SSH alias `epserver`, while FXT is routed to
-`server`. The client uploads a versioned snapshot of the selected pipeline,
-submits one source per job, and downloads only files listed in the server-side
-result manifest. Credentials are kept out of request files and result
-manifests.
+Each job handles one source. Downloads follow the result manifest. Obtain
+the SSH connection settings from your administrator.
 
 For FXT, build `ep-fxt-pipeline:v2.0` on `server` from
 `docker/fxt-pipeline.Dockerfile`. The image extends `fxtsoft:v2.0`, initializes

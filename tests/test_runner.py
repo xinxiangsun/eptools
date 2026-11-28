@@ -51,8 +51,8 @@ def test_wxt_config_works_with_efxt_analysis_path_concatenation(tmp_path, monkey
     request = {
         "job_id": "job-1", "pipeline": "wxt",
         "source": {
-            "name": "EP260809a", "ra": 328.573, "dec": 17.607, "t0": "2026-08-09T00:38:21.800",
-            "observations": [{"obs_id": "06800001692", "cmos_id": "32"}],
+            "name": "example-source", "ra": 123.45, "dec": -12.3, "t0": "2000-01-01T00:00:00.000",
+            "observations": [{"obs_id": "00000000001", "cmos_id": "32"}],
         },
         "deployment": {"pipeline_root": str(snapshot), "wxt_init_script": str(init_script)},
     }
@@ -60,7 +60,7 @@ def test_wxt_config_works_with_efxt_analysis_path_concatenation(tmp_path, monkey
 
     def check_paths(*args):
         config = json.loads((job / "work" / "wxt.config.json").read_text())
-        relative = "EP260809a/06800001692_32/ep06800001692wxt32po_cl.evt"
+        relative = "example-source/00000000001_32/ep00000000001wxt32po_cl.evt"
         assert config["paths"]["results_dir"] + relative == str(job / "artifacts" / "results" / relative)
 
     monkeypatch.setattr(runner, "run_logged", check_paths)
@@ -72,7 +72,7 @@ def test_safe_component_rejects_path_escapes():
     for bad in ("", ".", "..", "a/b", "..\\x", "n\x00me", "/abs"):
         with pytest.raises(ValueError):
             runner.safe_component(bad, "test")
-    assert runner.safe_component("EP260809a", "test") == "EP260809a"
+    assert runner.safe_component("example-source", "test") == "example-source"
 
 
 def test_within_blocks_symlink_escape(tmp_path):
@@ -122,7 +122,7 @@ def test_manifest_excludes_level1_by_default(tmp_path):
 def test_pileup_policy_detects_nonempty_csv(tmp_path):
     runner = load_runner()
     path = tmp_path / "obs_with_bright_source.csv"
-    path.write_text("name,obs_id\nEP260809a,06800001696\n", encoding="utf-8")
+    path.write_text("name,obs_id\nexample-source,00000000003\n", encoding="utf-8")
     assert runner.should_pause_for_pileup(str(tmp_path), {"review_pileup": "if_bright"})
 
 
@@ -140,16 +140,16 @@ def test_wxt_auto_observations_are_ordered_for_legacy_pipeline():
     source = {
         "auto_obs": True,
         "observations": [
-            {"obs_id": "01709277768", "cmos_id": "37", "role": "post_pointed"},
-            {"obs_id": "06800001692", "cmos_id": "32", "role": "pre_pointed"},
-            {"obs_id": "01709277768", "cmos_id": "14", "role": "post_pointed"},
+            {"obs_id": "00000000002", "cmos_id": "37", "role": "post_pointed"},
+            {"obs_id": "00000000001", "cmos_id": "32", "role": "pre_pointed"},
+            {"obs_id": "00000000002", "cmos_id": "14", "role": "post_pointed"},
         ],
     }
     ordered = runner.ordered_wxt_observations(source)
     assert [(item["obs_id"], item["cmos_id"]) for item in ordered] == [
-        ("06800001692", "32"),
-        ("01709277768", "14"),
-        ("01709277768", "37"),
+        ("00000000001", "32"),
+        ("00000000002", "14"),
+        ("00000000002", "37"),
     ]
 
 

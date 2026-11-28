@@ -12,6 +12,5 @@ build/
 .mimosa/
 .zcode/
 
-# Local pipeline notebook may contain private host settings and credentials.
 /tests/pipeline.ipynb
 

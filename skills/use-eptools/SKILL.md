@@ -1,6 +1,6 @@
 ---
 name: use-eptools
-description: Use, configure, deploy, debug, or document the eptools Python client for remote Einstein Probe WXT and FXT processing. Trigger for EPPipelineClient, PipelineJob, WXTSource, FXTSource, epserver/server routing, WXT pointed or autonomous-follow-up inputs, pre-pointed/slew/post-pointed handling, FXT captcha or pile-up review, job resume, and result synchronization.
+description: Use, configure, deploy, debug, or document the eptools Python client for remote Einstein Probe WXT and FXT processing. Trigger for EPPipelineClient, PipelineJob, WXTSource, FXTSource, SSH routing, WXT pointed or autonomous-follow-up inputs, pre-pointed/slew/post-pointed handling, FXT captcha or pile-up review, job resume, and result synchronization.
 ---
 
 # Use eptools
@@ -39,10 +39,10 @@ Read [references/case-matrix.md](references/case-matrix.md) when selecting param
 
 - Never print, log, commit, or place SSH/EP passwords in request parameters. Pass credentials at runtime.
 - Preserve the shared-install/private-job boundary: runner and pipeline snapshots are readable shared releases; each `<job-root>/<SSH-user>` directory is mode `0700`.
-- On `epserver`, request explicit user approval before filesystem changes, including test jobs. Use `/mnt/eptools` for WXT deployments and jobs. Treat `/mnt/epdata_pipeline` as read-only.
+- Follow the site administrator’s approval rules for writes, deployment, and test jobs. Treat the observation archive as read-only.
 - Leave `auto_deploy=False` for ordinary users. Only a maintainer with shared-directory write access should call `deploy()` or enable automatic deployment.
 - Verify SSH host keys; do not weaken Paramiko host-key policy to make a connection succeed.
-- Keep WXT on `epserver` with `epwxtinit`. Run new FXT jobs on `server` in `ep-fxt-pipeline:v2.0`, paired with CALDB v2.0.
+- Initialize WXTDAS for WXT. Run FXT with the configured container image and matching CALDB.
 - Do not modify WXT/FXT scientific scripts merely to accommodate deployment. Change the eptools adapter unless the user explicitly authorizes a scientific-pipeline change.
 - Validate output manifests and scientific handoffs, not only process exit codes.
 - For WXT slew work, verify Level-1 events and attitude, calibrated columns, time references, GTIs, response holes, and segment ARFs.
