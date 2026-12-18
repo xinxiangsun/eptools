@@ -54,7 +54,7 @@ def test_legacy_slew_role_names_are_normalized():
 
 
 def test_normal_wxt_rejects_multiple_observations():
-    with pytest.raises(ValueError, match="exactly one"):
+    with pytest.raises(ValueError, match="exactly one.*auto_obs=True"):
         WXTSource(
             name="example-source",
             observations=[

@@ -358,7 +358,7 @@ def test_fxt_callback_only_exposes_the_current_png(tmp_path, monkeypatch, expire
     job = tmp_path / "job"
     for directory in ("work", "control", "artifacts/data/login_debug"):
         (job / directory).mkdir(parents=True)
-    (job / "status.json").write_text("{}")
+    (job / "status.json").write_text('{"state":"running","stage":"fxt_pipeline"}')
     (job / "work/fxt.beta.json").write_text('{"source":{"name":"example"}}')
     wrapper = job / "work/worker.py"
     runner.write_download_wrapper(str(wrapper), beta=True)
@@ -387,6 +387,9 @@ def test_fxt_callback_only_exposes_the_current_png(tmp_path, monkeypatch, expire
 
         monkeypatch.setattr(time, "sleep", reply)
         assert ask_captcha("Enter code") == "1234"
+        status = json.loads((job / "status.json").read_text())
+        assert (status["state"], status["stage"]) == ("running", "fxt_pipeline")
+        assert "challenge_id" not in status
         return {"state": "completed"}
 
     module.run_request = run_request
@@ -394,6 +397,7 @@ def test_fxt_callback_only_exposes_the_current_png(tmp_path, monkeypatch, expire
     exec(compile(code, str(wrapper), "exec"), {"__name__": "__main__"})
     out = json.loads((job / "work/fxt.beta.result.json").read_text())
     assert out["state"] == ("failed" if expired else "completed")
+    assert not (job / "manifest.json").exists()
     assert not list((job / "control").iterdir())
     assert not list((job / "artifacts/captcha").iterdir())
     assert not debug.exists()

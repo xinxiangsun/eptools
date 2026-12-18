@@ -122,7 +122,10 @@ class WXTSource:
         elif any(role != "pointed" for role in roles):
             raise ValueError("Non-pointed roles require auto_obs=True")
         elif len(self.observations) != 1:
-            raise ValueError("A normal pointed WXT job requires exactly one observation")
+            raise ValueError(
+                "A normal pointed WXT job requires exactly one observation. "
+                "For a slew, set auto_obs=True and supply the pre- and post-slew observation groups."
+            )
         if _is_blank(self.t0):
             raise ValueError("WXT t0 (T0_GCN) is required")
 

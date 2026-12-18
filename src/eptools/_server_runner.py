@@ -555,6 +555,7 @@ def write_status(state, stage, **extra):
     status_path = os.path.join(JOB, "status.json")
     with open(status_path) as handle:
         value = json.load(handle)
+    previous = value["state"], value["stage"]
     value.update({"state": state, "stage": stage, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     value.pop("challenge_id", None)
     value.pop("message", None)
@@ -563,6 +564,7 @@ def write_status(state, stage, **extra):
     with open(temporary, "w") as handle:
         json.dump(value, handle, indent=2, sort_keys=True)
     os.replace(temporary, status_path)
+    return previous
 
 
 def remote_input(prompt="", debug=None):
@@ -586,8 +588,10 @@ def remote_input(prompt="", debug=None):
         json.dump({"schema_version": 1, "partial": True, "files": files}, handle)
     os.replace(manifest + ".tmp", manifest)
     code_path = os.path.join(JOB, "control", "captcha-" + challenge + ".txt")
-    write_status("awaiting_captcha", "fxt_login", challenge_id=challenge,
-                 message="Enter the current EP verification code within 300 seconds.")
+    previous = write_status(
+        "awaiting_captcha", "fxt_login", challenge_id=challenge,
+        message="Enter the current EP verification code within 300 seconds.",
+    )
     deadline = time.monotonic() + CAPTCHA_TIMEOUT
     try:
         while not os.path.isfile(code_path):
@@ -596,11 +600,14 @@ def remote_input(prompt="", debug=None):
             time.sleep(0.5)
         with open(code_path) as handle:
             code = handle.read().strip()
-        write_status("downloading", "fxt_download")
+        # The beta worker runs all stages in this process. Only legacy jobs
+        # run the downloader as a separate stage.
+        write_status(*previous)
         return code
     finally:
         if os.path.isfile(code_path):
             os.remove(code_path)
+        os.remove(manifest)
         os.remove(target)
 
 sys.path.insert(0, PIPELINE)
