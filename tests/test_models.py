@@ -67,17 +67,16 @@ def test_normal_wxt_rejects_multiple_observations():
         )
 
 
-def test_auto_wxt_rejects_nonlegacy_post_detectors():
-    with pytest.raises(ValueError, match="CMOS14 and CMOS37"):
-        WXTSource(
-            name="example-source",
-            observations=[
-                WXTObservation("00000000001", "32", "pre_pointed"),
-                WXTObservation("00000000002", "10", "post_pointed"),
-                WXTObservation("00000000002", "11", "post_pointed"),
-            ],
-            ra=123.45,
-            dec=-12.3,
-            t0="2000-01-01T00:00:00.000",
-            auto_obs=True,
-        )
+def test_auto_wxt_accepts_beta_post_detectors():
+    source = WXTSource(
+        name="example-source",
+        observations=[
+            WXTObservation("00000000001", "32", "pre_pointed"),
+            WXTObservation("00000000002", "10", "post_pointed"),
+        ],
+        ra=123.45,
+        dec=-12.3,
+        t0="2000-01-01T00:00:00.000",
+        auto_obs=True,
+    )
+    assert source.to_dict()["observations"][-1]["cmos_id"] == "10"

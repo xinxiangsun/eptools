@@ -3,7 +3,7 @@
 | Situation | Public input | Expected pause/action | Important limitation |
 |---|---|---|---|
 | Normal WXT | One `pointed` observation | Optional region review | Exactly one observation |
-| WXT auto-followup | Same-obsid `pre_pointed`; after CMOS14 and CMOS37 as `post_pointed`; `auto_obs=True` | Optional region review | Slew files auto-discovered; legacy layout only |
+| WXT auto-followup | Two ordered obsid groups, pre and post, with `auto_obs=True` | Optional region review | Slew files are auto-discovered. Validate detector coverage. |
 | FXT ordinary/faint | `FXTSource`; `review_pileup="if_bright"` | Usually none | Requires EP credentials and derived Docker image |
 | FXT login captcha | Existing FXT job | `awaiting_captcha`; download then `provide_captcha` | May repeat after an incorrect code |
 | FXT bright/pile-up | Existing FXT job | `needs_review`; edit active CSV then `resume` | Keep stable observation identity and inspect diagnostics |
@@ -12,7 +12,7 @@
 
 ## WXT role mapping
 
-Use `pre_pointed` and `post_pointed` for new calls. Accept `pre_slew` and `post_slew` only as backward-compatible aliases. The server adapter emits the positional legacy order:
+Use `pre_pointed` and `post_pointed` for new calls. Accept `pre_slew` and `post_slew` only as backward-compatible aliases. Beta retains detector order within each group. Only the legacy adapter enforces the following order.
 
 ```text
 all pre-pointed entries -> after CMOS14 -> after CMOS37
@@ -24,7 +24,7 @@ The legacy pipeline then adds Level-1 slew events automatically. Never add a fak
 
 ```text
 queued/staging/downloading/running -> wait
-awaiting_captcha                  -> download, provide_captcha, wait
+awaiting_captcha                  -> prompt user for current challenge, wait
 needs_review                     -> download, inspect/edit, resume, wait
 completed                        -> download and validate
 failed                           -> download logs and diagnose

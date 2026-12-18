@@ -4,22 +4,29 @@ from __future__ import annotations
 
 import ast
 import hashlib
+from importlib import import_module
 import json
 import os
 import posixpath
 import shlex
 import subprocess
+import sys
 import tarfile
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Sequence, Union
 
+from .config import current_revision, read_defaults, read_job, select
 from .job import PipelineJob
 from .models import (
     FXTSource, HostProfile, WXTObservation, WXTSource, _is_blank, normalize_local_root,
 )
 from .transport import SSHTransport
+
+if TYPE_CHECKING:
+    from fxt_pipeline import FXTConfig, FXTSource as NativeFXTSource
+    from wxt_pipeline import WXTConfig, WXTSource as NativeWXTSource
 
 
 DEFAULT_REMOTE_INSTALL_ROOTS = {
@@ -53,9 +60,10 @@ class EPPipelineClient:
         local_pipeline_roots: Optional[Mapping[str, str]] = None,
         remote_base: Optional[str] = None,
         auto_deploy: bool = False,
-        fxt_image: str = "ep-fxt-pipeline:v2.0",
+        fxt_image: str = "ep-fxt-pipeline:v2.0-eptatools-0.5.0",
         remote_install_roots: Optional[Mapping[str, str]] = None,
         remote_job_roots: Optional[Mapping[str, str]] = None,
+        wxt_python: Optional[str] = None,
     ) -> None:
         if remote_base is not None:
             raise ValueError(
@@ -96,6 +104,7 @@ class EPPipelineClient:
         )
         self.auto_deploy = auto_deploy
         self.fxt_image = fxt_image
+        self.wxt_python = wxt_python
 
     def _transport(self, host_alias: str) -> SSHTransport:
         profile = next(item for item in self.hosts.values() if item.alias == host_alias)
@@ -104,25 +113,40 @@ class EPPipelineClient:
 
     def submit_wxt(
         self,
-        source: WXTSource,
+        source: Union[WXTSource, NativeWXTSource],
         *,
         review_regions: bool = False,
         clobber: bool = False,
+        config: Optional[WXTConfig] = None,
+        config_overrides: Optional[Mapping[str, Any]] = None,
         options: Optional[Mapping[str, Any]] = None,
     ) -> PipelineJob:
+        """Submit WXT with a WXTConfig or nested beta configuration values."""
+        source = _client_source(source)
+        if not isinstance(source, WXTSource):
+            raise TypeError("submit_wxt requires a WXTSource")
         return self._submit(
             "wxt",
             source.to_dict(),
-            {"review_regions": review_regions, "clobber": clobber, **dict(options or {})},
+            {"review_regions": review_regions, "clobber": clobber,
+             **_submission_options("wxt", options, config, config_overrides)},
         )
 
     def submit_fxt(
         self,
-        source: FXTSource,
+        source: Union[FXTSource, NativeFXTSource],
         *,
         review_pileup: str = "if_bright",
+        config: Optional[FXTConfig] = None,
+        config_overrides: Optional[Mapping[str, Any]] = None,
         options: Optional[Mapping[str, Any]] = None,
     ) -> PipelineJob:
+        """Submit FXT with an FXTConfig or nested beta configuration values."""
+        source = _client_source(source)
+        if not isinstance(source, FXTSource):
+            raise TypeError("submit_fxt requires an FXTSource")
+        if source.nh_galactic is None:
+            raise ValueError("FXT spectral fitting requires nH_Galactic (10^22 cm^-2)")
         if review_pileup not in {"if_bright", "always", "never"}:
             raise ValueError("review_pileup must be if_bright, always, or never")
         if not self.ep_username or not self.ep_password:
@@ -130,7 +154,8 @@ class EPPipelineClient:
         return self._submit(
             "fxt",
             source.to_dict(),
-            {"review_pileup": review_pileup, "fxt_image": self.fxt_image, **dict(options or {})},
+            {"review_pileup": review_pileup, "fxt_image": self.fxt_image,
+             **_submission_options("fxt", options, config, config_overrides)},
         )
 
     @staticmethod
@@ -167,8 +192,11 @@ class EPPipelineClient:
                 if len(obs_ids) != len(cmos_ids):
                     raise ValueError("obs_id and cmos_id must have the same length")
                 roles = ["pointed"] * len(obs_ids)
-                if values.get("auto_obs") and len(obs_ids) >= 3:
-                    roles = ["pre_pointed"] * (len(obs_ids) - 2) + ["post_pointed"] * 2
+                if values.get("auto_obs") and obs_ids:
+                    roles = [
+                        "pre_pointed" if obs_id == obs_ids[0] else "post_pointed"
+                        for obs_id in obs_ids
+                    ]
                 observations = [
                     WXTObservation(obs_id, cmos_id, role)
                     for obs_id, cmos_id, role in zip(obs_ids, cmos_ids, roles)
@@ -184,13 +212,13 @@ class EPPipelineClient:
 
     def submit(
         self,
-        pipeline: Union[str, WXTSource, FXTSource],
-        source: Optional[Union[WXTSource, FXTSource]] = None,
+        pipeline: Union[str, WXTSource, FXTSource, NativeWXTSource, NativeFXTSource],
+        source: Optional[Union[WXTSource, FXTSource, NativeWXTSource, NativeFXTSource]] = None,
         **kwargs,
     ) -> PipelineJob:
-        """Submit prepared parameters, or pass an explicit pipeline and source."""
-        if source is None and isinstance(pipeline, (WXTSource, FXTSource)):
-            source = pipeline
+        """Submit prepared parameters, forwarding options and configuration to the pipeline."""
+        if source is None and not isinstance(pipeline, str):
+            source = _client_source(pipeline)
             pipeline = "wxt" if isinstance(source, WXTSource) else "fxt"
         if source is None:
             raise TypeError("submit requires prepared source parameters")
@@ -205,6 +233,24 @@ class EPPipelineClient:
     ) -> Dict[str, Any]:
         """Return the current remote status. A job ID requires its pipeline name."""
         return self._job_handle(job, pipeline).status()
+
+    def config(self, pipeline: str, key: Optional[str] = None, *, job_id: Optional[str] = None) -> Any:
+        """Read deployed defaults or a job's saved settings, optionally at a dotted key.
+
+        The return value is a dictionary, list or scalar. This read-only query
+        requires SSH access but no local EFXT installation or runner update.
+        """
+        if pipeline not in self.hosts:
+            raise ValueError("pipeline must be 'wxt' or 'fxt'")
+        if job_id is not None:
+            job_id = _job_id(job_id)
+        with self._transport(self.hosts[pipeline].alias) as transport:
+            if job_id is None:
+                values = read_defaults(transport, self.remote_install_roots[pipeline], pipeline)
+            else:
+                root = posixpath.join(self._user_job_root(transport, pipeline), job_id)
+                values = read_job(transport, root, pipeline, job_id)
+        return select(values, key)
 
     def download(
         self,
@@ -237,10 +283,7 @@ class EPPipelineClient:
 
     def attach(self, job_id: str, pipeline: str) -> PipelineJob:
         """Reconnect to a previously submitted job."""
-        try:
-            uuid.UUID(job_id)
-        except ValueError as exc:
-            raise ValueError("job_id must be a UUID") from exc
+        job_id = _job_id(job_id)
         if pipeline not in self.hosts:
             raise ValueError("pipeline must be 'wxt' or 'fxt'")
         host = self.hosts[pipeline]
@@ -269,19 +312,39 @@ class EPPipelineClient:
                 "source": source,
                 "options": options,
                 "deployment": {
+                    "runner": context["runner"],
+                    "runner_sha256": context["runner_sha256"],
                     "pipeline_root": context["pipeline_root"],
                     "pipeline_revision": context["revision"],
                     "wxt_init_script": context.get("wxt_init_script"),
                 },
             }
+            if pipeline == "wxt":
+                runtime = posixpath.join(context["install_root"], "envs", "wxt-" + context["revision"], "bin", "python")
+                request["deployment"]["wxt_python"] = self.wxt_python or (runtime if transport.exists(runtime) else "python3")
+            else:
+                image = options["fxt_image"]
+                if not image.endswith(":v1.30"):
+                    _, image_id, _ = transport.run("docker image inspect --format '{{.Id}}' -- " + shlex.quote(image))
+                    if not image_id.strip().startswith("sha256:"):
+                        raise RuntimeError("Cannot resolve the FXT container image")
+                    request["deployment"]["image_id"] = image_id.strip()
             transport.put_json(request, posixpath.join(remote_dir, "request.json"))
-            if pipeline == "fxt":
-                transport.mkdir(posixpath.join(remote_dir, "private"), mode=0o700)
-                transport.put_json(
-                    {"ep_username": self.ep_username, "ep_password": self.ep_password},
-                    posixpath.join(remote_dir, "private", "secrets.json"),
-                )
-            self._launch(transport, pipeline, remote_dir, resume=False)
+            secrets = posixpath.join(remote_dir, "private", "secrets.json")
+            try:
+                if pipeline == "fxt":
+                    transport.mkdir(posixpath.dirname(secrets), mode=0o700)
+                    transport.put_json(
+                        {"ep_username": self.ep_username, "ep_password": self.ep_password}, secrets,
+                    )
+                self._launch(transport, pipeline, remote_dir, resume=False)
+            except Exception as exc:
+                if pipeline == "fxt":
+                    try:
+                        transport.run("rm -f -- " + shlex.quote(secrets))
+                    except Exception as cleanup:
+                        raise RuntimeError(f"Check the private login file for FXT job {job_id}") from cleanup
+                raise RuntimeError(f"Could not confirm launch of {pipeline.upper()} job {job_id}") from exc
 
         local_dir = self.local_root / source["name"] / job_id
         return PipelineJob(self, job_id, pipeline, host.alias, remote_dir, local_dir)
@@ -312,100 +375,258 @@ class EPPipelineClient:
             transport.mkdir(posixpath.join(install_root, "bin"), mode=0o2755)
             transport.mkdir(posixpath.join(install_root, "pipelines"), mode=0o2755)
             transport.mkdir(posixpath.join(install_root, "pipelines", pipeline), mode=0o2755)
-        runner_local = Path(__file__).with_name("_server_runner.py")
-        runner_remote = posixpath.join(install_root, "bin", "runner.py")
-        local_runner_sha = _sha256_file(runner_local)
-        runner_marker = runner_remote + ".sha256"
-        remote_runner_sha = transport.get_bytes(runner_marker).decode().strip() if transport.exists(runner_marker) else ""
-        if force or remote_runner_sha != local_runner_sha:
-            if not self.auto_deploy and not force:
-                raise RuntimeError(
-                    "The shared eptools runner is missing or outdated; ask the maintainer "
-                    "to call client.deploy(), or use auto_deploy=True with maintainer access"
-                )
-            transport.put_file(runner_local, runner_remote, mode=0o755)
-            transport.put_bytes((local_runner_sha + "\n").encode(), runner_marker, mode=0o644)
-
-        wxt_init_script = ""
-        if pipeline == "wxt":
-            init_local = Path(__file__).with_name("_wxt_init.sh")
-            wxt_init_script = posixpath.join(install_root, "bin", "wxt-init.sh")
-            init_marker = wxt_init_script + ".sha256"
-            local_init_sha = _sha256_file(init_local)
-            remote_init_sha = transport.get_bytes(init_marker).decode().strip() if transport.exists(init_marker) else ""
-            if force or remote_init_sha != local_init_sha:
-                if not self.auto_deploy and not force:
-                    raise RuntimeError(
-                        "The shared WXT initialization script is missing or outdated; "
-                        "ask the maintainer to call client.deploy()"
-                    )
-                transport.put_file(init_local, wxt_init_script, mode=0o755)
-                transport.put_bytes((local_init_sha + "\n").encode(), init_marker, mode=0o644)
-
-        current_marker = posixpath.join(install_root, "pipelines", pipeline, "CURRENT")
-        if local_root is not None:
+        base = posixpath.join(install_root, "pipelines", pipeline)
+        if can_deploy:
             revision = _revision(local_root)
-        elif transport.exists(current_marker):
-            revision = transport.get_bytes(current_marker).decode().strip()
-            if not revision or "/" in revision or revision in {".", ".."}:
-                raise RuntimeError(f"Invalid shared {pipeline.upper()} CURRENT revision marker")
-        else:
-            raise RuntimeError(
-                f"No shared {pipeline.upper()} deployment is selected; "
-                "ask the maintainer to call client.deploy()"
-            )
-        pipeline_remote = posixpath.join(install_root, "pipelines", pipeline, revision)
-        marker = posixpath.join(pipeline_remote, ".eptools-deployed")
-        if force or not transport.exists(marker):
-            if local_root is None:
+            self._upload_pipeline(transport, local_root, posixpath.join(base, revision), revision)
+        revision = current_revision(transport, base)
+        snapshot = posixpath.join(base, revision)
+        marker = posixpath.join(snapshot, ".eptools-deployed")
+        if not transport.exists(marker) or transport.get_bytes(marker).decode().strip() != revision:
+            raise RuntimeError(f"Incomplete {pipeline.upper()} deployment {revision}")
+
+        # Only the maintainer changes the active entrypoints. Requests and
+        # resumptions refer to immutable scripts instead of a moving symlink.
+        scripts, bundle = _launcher_files(pipeline)
+        directory = posixpath.join(install_root, "bin", bundle)
+        for name, (_, digest) in scripts.items():
+            remote = posixpath.join(directory, name)
+            active = posixpath.join(install_root, "bin", name + ".sha256")
+            if (not transport.exists(active) or transport.get_bytes(active).decode().strip() != digest
+                    or not transport.exists(remote)
+                    or hashlib.sha256(transport.get_bytes(remote)).hexdigest() != digest):
                 raise RuntimeError(
-                    f"{pipeline.upper()} pipeline revision {revision} is not deployed; "
-                    "call client.deploy() or set auto_deploy=True"
+                    f"Shared {name} does not match this eptatools client. "
+                    "Check the deployed version and upgrade the client before submitting."
                 )
-            self._upload_pipeline(transport, local_root, pipeline_remote, revision)
+        if current_revision(transport, base) != revision:
+            raise RuntimeError("Deployment changed during preflight. Retry the submission.")
         return {
             "install_root": install_root,
             "user_job_root": user_job_root,
-            "runner": runner_remote,
-            "pipeline_root": pipeline_remote,
+            "runner": posixpath.join(directory, "runner.py"),
+            "runner_sha256": scripts["runner.py"][1],
+            "pipeline_root": snapshot,
             "revision": revision,
-            "wxt_init_script": wxt_init_script,
+            "wxt_init_script": posixpath.join(directory, "wxt-init.sh") if pipeline == "wxt" else "",
         }
 
     def _upload_pipeline(self, transport: SSHTransport, root: Path, remote_root: str, revision: str) -> None:
         with tempfile.TemporaryDirectory(prefix="eptools-deploy-") as tmp:
             archive = Path(tmp) / "pipeline.tar.gz"
+            pipeline = posixpath.basename(posixpath.dirname(remote_root))
+            package = f"{pipeline}_pipeline"
+            defaults = Path(tmp) / "defaults.json"
+            if (root / package / "remote.py").is_file():
+                # Export settings from the checkout selected for this deployment.
+                output = subprocess.check_output(
+                    [sys.executable, "-B", "-E", "-m", package, "config", "--json"], cwd=root
+                )
+                values = json.loads(output)
+                if not isinstance(values, dict) or not values:
+                    raise ValueError(f"Invalid default configuration for {pipeline}")
+                defaults.write_bytes(output)
+            scripts, bundle = _launcher_files(pipeline)
             with tarfile.open(archive, "w:gz") as tar:
-                for path in root.rglob("*"):
+                # Beta jobs only need the instrument package and its resources.
+                tree = root / package if defaults.exists() else root
+                for path in sorted(tree.rglob("*")):
                     relative = path.relative_to(root)
-                    if _excluded(relative):
+                    if _excluded(relative) or relative == Path("defaults.json"):
                         continue
+                    if path.is_symlink():
+                        raise ValueError(f"Cannot deploy symlink {relative}")
                     tar.add(path, arcname=str(relative), recursive=False)
-            remote_archive = remote_root + ".tar.gz"
-            transport.put_file(archive, remote_archive, mode=0o644)
-            command = (
-                f"mkdir -p {shlex.quote(remote_root)} && "
-                f"tar -xzf {shlex.quote(remote_archive)} -C {shlex.quote(remote_root)} && "
-                f"printf '%s\\n' {shlex.quote(revision)} > {shlex.quote(posixpath.join(remote_root, '.eptools-deployed'))} && "
-                f"printf '%s\\n' {shlex.quote(revision)} > {shlex.quote(posixpath.join(posixpath.dirname(remote_root), 'CURRENT'))} && "
-                f"chmod -R go-w,a+rX {shlex.quote(remote_root)} && "
-                f"chmod 644 {shlex.quote(posixpath.join(posixpath.dirname(remote_root), 'CURRENT'))} && "
-                f"rm -f {shlex.quote(remote_archive)}"
-            )
-            transport.run(command)
+                if defaults.exists():
+                    tar.add(defaults, arcname=defaults.name)
+                for name, (path, digest) in scripts.items():
+                    checksum = Path(tmp) / (name + ".sha256")
+                    checksum.write_text(digest + "\n")
+                    tar.add(path, arcname=".launcher/" + name)
+                    tar.add(checksum, arcname=".launcher/" + checksum.name)
+            remote_archive = remote_root + "." + uuid.uuid4().hex + ".tar.gz"
+            transport.put_file(archive, remote_archive, mode=0o600)
+            transport.run(_activate_snapshot(remote_archive, remote_root, revision, bundle, _sha256_file(archive)))
 
     def _launch(self, transport: SSHTransport, pipeline: str, remote_dir: str, resume: bool) -> None:
-        runner = posixpath.join(self.remote_install_roots[pipeline], "bin", "runner.py")
+        request = transport.get_json(posixpath.join(remote_dir, "request.json"))
+        deployment = request["deployment"]
+        runner = deployment.get("runner") or posixpath.join(self.remote_install_roots[pipeline], "bin", "runner.py")
+        if deployment.get("runner_sha256"):
+            actual = hashlib.sha256(transport.get_bytes(runner)).hexdigest()
+            if actual != deployment["runner_sha256"]:
+                raise RuntimeError("Saved runner checksum mismatch")
         mode = "resume" if resume else "run"
         launch_log = posixpath.join(remote_dir, "runner-launch.log")
         command = (
-            f"nohup python3 {shlex.quote(runner)} {mode} --job-dir {shlex.quote(remote_dir)} "
-            f"> {shlex.quote(launch_log)} 2>&1 < /dev/null &"
+            f"umask 077; nohup python3 -B {shlex.quote(runner)} {mode} --job-dir {shlex.quote(remote_dir)} "
+            f">> {shlex.quote(launch_log)} 2>&1 < /dev/null &"
         )
         transport.run(command)
 
     def _user_job_root(self, transport: SSHTransport, pipeline: str) -> str:
         return posixpath.join(self.remote_job_roots[pipeline], _safe_username(transport.username()))
+
+
+def _launcher_files(pipeline: str):
+    """Identify a read-only bundle by the exact bytes of all its launch scripts."""
+    paths = {"runner.py": Path(__file__).with_name("_server_runner.py")}
+    if pipeline == "wxt":
+        paths["wxt-init.sh"] = Path(__file__).with_name("_wxt_init.sh")
+    scripts = {name: (path, _sha256_file(path)) for name, path in paths.items()}
+    bundle = hashlib.sha256("".join(digest for _, digest in scripts.values()).encode()).hexdigest()
+    return scripts, bundle[:24]
+
+
+def _activate_snapshot(archive, destination, revision, bundle, digest):
+    """Stage on the same filesystem and activate verified files under a deployment lock."""
+    base = posixpath.dirname(destination)
+    bindir = posixpath.join(posixpath.dirname(posixpath.dirname(base)), "bin")
+    args = [archive, destination, revision, bundle, digest, base, bindir]
+    script = r"""
+set -eu
+umask 077
+archive=$1 dest=$2 revision=$3 bundle=$4 digest=$5 base=$6 bin=$7
+exec 9>"$bin/.deploy.lock"
+flock -x 9
+test "$(sha256sum < "$archive" | cut -d' ' -f1)" = "$digest"
+stage=$(mktemp -d "$base/.staging.XXXXXXXX")
+mkdir "$stage/source"
+tar -xzf "$archive" -C "$stage/source"
+mv "$stage/source/.launcher" "$stage/scripts"
+printf '%s\n' "$revision" > "$stage/source/.eptools-deployed"
+for pair in "scripts:$bin/$bundle" "source:$dest"; do
+    from="$stage/${pair%%:*}"
+    to=${pair#*:}
+    if test -e "$to"; then
+        diff -qr "$from" "$to"
+    else
+        chmod -R a+rX,a-w "$from"
+        chmod u+w "$from"
+        mv -T "$from" "$to"
+        chmod a-w "$to"
+    fi
+done
+printf '%s\n' "$revision" > "$stage/CURRENT"
+chmod 444 "$stage/CURRENT"
+mkdir "$stage/previous"
+if test -f "$base/CURRENT"; then
+    cp -p "$base/CURRENT" "$stage/previous/CURRENT"
+fi
+for script in "$bin/$bundle"/*; do
+    name=$(basename "$script")
+    if test -e "$bin/$name"; then
+        cp -pP "$bin/$name" "$stage/previous/$name"
+    fi
+    ln -s "$bundle/$name" "$stage/$name"
+done
+restore() {
+    if test -e "$stage/previous/CURRENT"; then
+        mv -Tf "$stage/previous/CURRENT" "$base/CURRENT"
+    else
+        rm -f -- "$base/CURRENT"
+    fi
+    for script in "$bin/$bundle"/*; do
+        name=$(basename "$script")
+        if test -e "$stage/previous/$name" || test -L "$stage/previous/$name"; then
+            mv -Tf "$stage/previous/$name" "$bin/$name"
+        else
+            rm -f -- "$bin/$name"
+        fi
+    done
+}
+# Keep the v0.4 preflight closed until both the snapshot and launcher are ready.
+trap restore EXIT
+printf 'deploying\n' > "$stage/busy"
+mv -Tf "$stage/busy" "$bin/runner.py.sha256"
+for script in "$bin/$bundle"/*; do
+    name=$(basename "$script")
+    if test "$name" != runner.py.sha256; then
+        mv -Tf "$stage/$name" "$bin/$name"
+    fi
+done
+mv -Tf "$stage/CURRENT" "$base/CURRENT"
+mv -Tf "$stage/runner.py.sha256" "$bin/runner.py.sha256"
+trap - EXIT
+chmod -R u+w "$stage"
+rm -rf -- "$stage"
+rm -f -- "$archive"
+"""
+    return "sh -c " + shlex.quote(script) + " sh " + " ".join(map(shlex.quote, args))
+
+
+def _job_id(value: str) -> str:
+    try:
+        return str(uuid.UUID(value))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError("job_id must be a UUID") from exc
+
+
+def _client_source(source):
+    """Preserve the job's public source format for both native and client inputs."""
+    if isinstance(source, (WXTSource, FXTSource)):
+        return source
+    # Only a caller supplying a native object needs the corresponding package.
+    for instrument in ("wxt", "fxt"):
+        module = sys.modules.get(f"{instrument}_pipeline")
+        native = getattr(module, instrument.upper() + "Source", None)
+        if native is None or not isinstance(source, native):
+            continue
+        fields = dict(
+            name=source.name, ra=source.ra_deg, dec=source.dec_deg,
+            t0=source.trigger_time, nh_galactic=source.nh_galactic_1e22,
+            redshift=source.redshift,
+        )
+        if instrument == "wxt":
+            obs_ids, cmos_ids = zip(*source.observations)
+            fields.update(obs_id=obs_ids, cmos_id=cmos_ids, auto_obs=source.auto_obs,
+                          is_grb=source.grb, gbm_cover=source.gbm_cover)
+        return EPPipelineClient.parameters(instrument, **fields)
+    raise TypeError("Submit one eptools or EFXT WXTSource or FXTSource")
+
+
+def _pipeline_config_type(pipeline):
+    return getattr(import_module(f"{pipeline}_pipeline"), f"{pipeline.upper()}Config")
+
+
+def _submission_options(pipeline, options, config, config_overrides):
+    options = dict(options or {})
+    if config is not None:
+        if config_overrides is not None or "config_overrides" in options:
+            raise ValueError("Use either config or config_overrides")
+        module_name = f"{pipeline}_pipeline"
+        config_name = f"{pipeline.upper()}Config"
+        try:
+            expected = _pipeline_config_type(pipeline)
+        except ModuleNotFoundError as exc:
+            if exc.name != module_name:
+                raise
+            raise TypeError(f"config must be a {config_name} from {module_name}") from exc
+        if not isinstance(config, expected):
+            raise TypeError(f"config must be a {config_name}")
+        overrides = config.to_overrides()
+        if overrides:
+            config_overrides = overrides
+
+    if config_overrides is not None:
+        if "config_overrides" in options:
+            raise ValueError("Pass config_overrides only once")
+        options["config_overrides"] = config_overrides
+    if "config_overrides" not in options:
+        return options
+
+    config = options["config_overrides"]
+    if not isinstance(config, Mapping):
+        raise TypeError("config_overrides must be a mapping")
+    config = dict(config)
+    download = config.get("download", {})
+    if isinstance(download, Mapping) and {"ep_username", "ep_password"} & download.keys():
+        raise ValueError("Pass EP credentials to EPPipelineClient, outside config_overrides")
+    try:
+        options["config_overrides"] = json.loads(json.dumps(config, allow_nan=False))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("config_overrides must contain JSON-compatible values") from exc
+    return options
 
 
 def _catalog_flag(field: str, value: Any) -> Optional[bool]:
@@ -441,9 +662,13 @@ def _sha256_file(path: Path) -> str:
 
 def _revision(root: Path) -> str:
     try:
-        commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
-        dirty = subprocess.run(["git", "-C", str(root), "diff", "--quiet"]).returncode != 0
-        return commit[:12] + ("-dirty" if dirty else "")
+        commit = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
+        ).strip()
+        changes = subprocess.check_output(["git", "-C", str(root), "status", "--porcelain"])
+        if changes:
+            return f"{commit[:12]}-{_tree_digest(root)[:12]}"
+        return commit[:12]
     except (OSError, subprocess.CalledProcessError):
         return _tree_digest(root)[:12]
 

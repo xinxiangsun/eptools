@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
 
-_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}$")
 _OBSID = re.compile(r"^\d{11}$")
 _WXT_ROLE_ALIASES = {
     "pre_slew": "pre_pointed",
@@ -28,7 +28,7 @@ def _validate_name(value: str, field_name: str = "name") -> str:
     if not _SAFE_NAME.fullmatch(value):
         raise ValueError(
             f"{field_name} must start with an alphanumeric character and only "
-            "contain letters, digits, '.', '_' or '-'."
+            "contain letters, digits, '.', '_', '+' or '-'."
         )
     return value
 
@@ -107,20 +107,18 @@ class WXTSource:
         if self.auto_obs:
             pre = [item for item in self.observations if item.role == "pre_pointed"]
             post = [item for item in self.observations if item.role == "post_pointed"]
-            if not pre or len(post) != 2 or len(pre) + len(post) != len(self.observations):
+            if not pre or not post or len(pre) + len(post) != len(self.observations):
                 raise ValueError(
-                    "The current auto_obs adapter requires one or more "
-                    "pre_pointed entries and exactly two post_pointed entries"
+                    "auto_obs requires one or more pre_pointed and post_pointed entries"
                 )
             if len({item.obs_id for item in pre}) != 1:
                 raise ValueError("All pre_pointed entries must use the same obs_id")
             if len({item.obs_id for item in post}) != 1:
-                raise ValueError("Both post_pointed entries must use the same obs_id")
-            if {item.cmos_id for item in post} != {"14", "37"}:
-                raise ValueError(
-                    "The current WXT auto_obs pipeline is limited to "
-                    "post-pointed CMOS14 and CMOS37"
-                )
+                raise ValueError("All post_pointed entries must use the same obs_id")
+            if pre[0].obs_id == post[0].obs_id:
+                raise ValueError("pre_pointed and post_pointed obs_id must differ")
+            if len({(item.obs_id, int(item.cmos_id)) for item in self.observations}) != len(self.observations):
+                raise ValueError("WXT obs_id and cmos_id pairs must be unique")
         elif any(role != "pointed" for role in roles):
             raise ValueError("Non-pointed roles require auto_obs=True")
         elif len(self.observations) != 1:

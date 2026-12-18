@@ -1,24 +1,35 @@
 # eptools
 
-`eptools` is a local Python client for submitting Einstein Probe WXT and FXT
-processing jobs over SSH. The scientific pipeline code remains unchanged: a
-small, Python-3.6-compatible runner creates an isolated workspace on the
-server and invokes the existing entrypoints.
-
-Jobs use isolated working directories. The client selects the deployed
-`CURRENT` pipeline snapshot.
+Submit Einstein Probe WXT and FXT jobs over SSH, inspect their analysis settings,
+review diagnostics, and download verified products using the Python client.
+Version 0.5.0 targets the EFXT beta pipelines. Upgrade the client before sending
+new jobs to a server that has switched to this version. Existing jobs can be
+reopened by ID.
 
 ## Installation
 
 ```bash
-python -m pip install eptatools
+python -m pip install --upgrade eptatools
 ```
 
 The Python import name is `eptools`. To install from a local checkout, run
 `python -m pip install -e .` from the repository root.
 
-See [docs/USAGE.md](docs/USAGE.md) for SSH configuration, all supported WXT
+See the [usage guide](https://github.com/xinxiangsun/eptools/blob/v0.5.0/docs/USAGE.md) and [example notebook](https://github.com/xinxiangsun/eptools/blob/v0.5.0/examples/quickstart.ipynb) for SSH configuration, all supported WXT
 and FXT input cases, interactive review states, recovery, and result download.
+
+## Inspect remote settings
+
+Read the current deployment or the settings saved for an existing job.
+Use the corresponding SSH alias and set `JOB_ID` to the job UUID.
+
+```bash
+python -m eptools config wxt --remote timing.rebin.sn_threshold
+python -m eptools config fxt --job "$JOB_ID" fit_all.default_z
+```
+
+The remote commands work with the client alone. Omit the dotted key for the full configuration. Python callers can use
+`client.config("wxt")` and `job.config("timing.rebin.sn_threshold")`.
 
 ## Documentation build
 
@@ -54,7 +65,25 @@ if state["state"] == "completed":
     print(client.download(job))
 ```
 
-A maintainer deploys a new runner and pipeline snapshot explicitly:
+## Source objects and review
+
+Each job processes one source. Pass a nested dictionary with `config_overrides=`
+for instrument settings. With the corresponding EFXT beta package installed,
+`client.submit(source, config=cfg)` also accepts native WXTSource or FXTSource
+objects and the matching WXTConfig or FXTConfig. The public client contains
+no instrument pipeline or calibration database.
+
+FXT requires Galactic column density in units of 10²² cm⁻² and EP data-center
+credentials in addition to SSH access. Use `job.wait(ask_captcha=True)` to be
+prompted only if the login service requires it. Review the returned pile-up
+diagnostics before calling `job.resume()` to approve them. WXT background
+review accepts an optional DS9 region file.
+
+## Deployment
+
+Only maintainers deploy the shared runner and pipeline. Users need read and
+execute access to the software and write access to their own job directories.
+The client records the chosen snapshot and runner for resumption.
 
 ```python
 maintainer = EPPipelineClient(
@@ -66,10 +95,10 @@ maintainer = EPPipelineClient(
 print(maintainer.deploy(("wxt", "fxt")))
 ```
 
-Each job handles one source. Downloads follow the result manifest. Obtain
+Downloads follow the result manifest. Obtain
 the SSH connection settings from your administrator.
 
-For FXT, build `ep-fxt-pipeline:v2.0` on `server` from
+For FXT, build `ep-fxt-pipeline:v2.0-eptatools-0.5.0` on `server` from
 `docker/fxt-pipeline.Dockerfile`. The image extends `fxtsoft:v2.0`, initializes
 HEASoft on startup and uses the matching FXT CALDB v2.0. MultiNest is built from
-a pinned upstream commit. See the [deployment instructions](docs/USAGE.md#10-部署失败和安全检查).
+a pinned upstream commit. See the [deployment instructions](https://github.com/xinxiangsun/eptools/blob/v0.5.0/docs/USAGE.md#10-部署失败和安全检查).

@@ -1,6 +1,7 @@
 FROM fxtsoft:v2.0
 
 ARG BAYSPEC_VERSION=0.3.13
+ARG BAYSPEC_TBABS_SHA256=bcb3b39838ac5e063eacd98f96733699a599c7d49ef223db2a747c9c3443c9d3
 ARG MULTINEST_COMMIT=a06c192c5a940a71a35cf6fb8a5fbf66df4ac0b6
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
@@ -47,8 +48,24 @@ RUN python3 -m playwright install --only-shell chromium \
 
 ENV LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH}
 
-RUN source "$HEADAS/headas-init.sh" \
+# BaySpec 0.3.13's wheel omits the table used by the EFXT tbabs model.
+RUN --mount=type=bind,target=/build-input \
+    source "$HEADAS/headas-init.sh" \
+    && xsect_dir="$(python3 -c 'import bayspec; from pathlib import Path; print(Path(bayspec.__file__).resolve().parent / "docs" / "xsect")')" \
+    && if [ ! -s "$xsect_dir/xsect_tbabs_wilm.npz" ]; then \
+       if [ -f /build-input/xsect_tbabs_wilm.npz ]; then \
+           cp /build-input/xsect_tbabs_wilm.npz /tmp/xsect_tbabs_wilm.npz; \
+       else \
+           curl --fail --location --retry 2 --connect-timeout 15 --max-time 90 \
+               -o /tmp/xsect_tbabs_wilm.npz \
+               "https://raw.githubusercontent.com/jyangch/bayspec/v${BAYSPEC_VERSION}/bayspec/docs/xsect/xsect_tbabs_wilm.npz"; \
+       fi \
+       && echo "${BAYSPEC_TBABS_SHA256}  /tmp/xsect_tbabs_wilm.npz" | sha256sum -c - \
+       && install -D -m 644 /tmp/xsect_tbabs_wilm.npz "$xsect_dir/xsect_tbabs_wilm.npz" \
+       && rm /tmp/xsect_tbabs_wilm.npz; \
+    fi \
     && python3 -c "import astropy, bayspec, matplotlib, numpy, pandas, playwright, pymultinest, regions, requests, scipy, xspec" \
+    && python3 -c 'import numpy as np; from bayspec.model.local.multiplicative import tbabs; assert np.all(np.isfinite(tbabs().func(np.array([0.5, 1.0, 4.0]))))' \
     && test "$(fxtchain -V)" = 2.0
 
 WORKDIR /root/eptatools

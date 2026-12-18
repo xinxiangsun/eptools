@@ -1,6 +1,7 @@
-from hashlib import sha256
+import shutil
+import stat
+import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -12,16 +13,32 @@ class UsernameTransport:
         return "observer1"
 
 
-class UploadTransport:
-    def __init__(self):
-        self.command = None
+class LocalDeployment(UsernameTransport):
+    """Exercise the real archive and activation command under pytest's temporary root."""
 
-    def put_file(self, local_path, remote_path, mode=None):
-        assert local_path.is_file()
-        assert mode == 0o644
+    def __init__(self, root):
+        self.root = root
+
+    def exists(self, path):
+        return Path(path).exists()
+
+    def get_bytes(self, path):
+        return Path(path).read_bytes()
+
+    def mkdir(self, path, mode):
+        directory = Path(path)
+        assert directory.is_relative_to(self.root)
+        directory.mkdir(exist_ok=True, parents=True)
+        directory.chmod(mode)
+
+    def put_file(self, local_path, remote_path, mode):
+        assert Path(remote_path).is_relative_to(self.root)
+        assert mode == 0o600
+        shutil.copyfile(local_path, remote_path)
 
     def run(self, command):
-        self.command = command
+        assert str(self.root) in command
+        subprocess.run(["sh", "-c", command], check=True)
 
 
 def test_default_remote_layout_is_shared_and_absolute():
@@ -82,21 +99,46 @@ def test_shared_ssh_credentials_are_still_supported():
         assert transport.password == "shared-test-secret"
 
 
-def test_regular_submissions_follow_current_even_with_a_local_checkout(tmp_path):
-    client = EPPipelineClient(local_pipeline_roots={"fxt": str(tmp_path)})
-    runner = Path(__file__).parents[1] / "src/eptools/_server_runner.py"
-    transport = UsernameTransport()
-    transport.profile = SimpleNamespace(alias="server")
-    transport.exists = lambda path: True
-    files = {
-        "/NFS/ep-pipeline/software/eptools/bin/runner.py.sha256": sha256(runner.read_bytes()).hexdigest().encode(),
-        "/NFS/ep-pipeline/software/eptools/pipelines/fxt/CURRENT": b"revision1\n",
-    }
-    transport.get_bytes = files.__getitem__
-
-    assert client._ensure_remote_context(transport, "fxt", force=False)["revision"] == "revision1"
-    files["/NFS/ep-pipeline/software/eptools/pipelines/fxt/CURRENT"] = b"revision2\n"
-    assert client._ensure_remote_context(transport, "fxt", force=False)["revision"] == "revision2"
+@pytest.mark.parametrize("instrument", ["fxt", "wxt"])
+def test_deployment_pins_scripts_and_submission_checks_real_bytes(tmp_path, instrument):
+    local = tmp_path / "source"
+    local.mkdir()
+    (local / "config.json").write_text("{}")
+    root = tmp_path / "software"
+    root.mkdir()
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    client = EPPipelineClient(
+        remote_install_roots=dict.fromkeys(("wxt", "fxt"), str(root)),
+        remote_job_roots=dict.fromkeys(("wxt", "fxt"), str(jobs)),
+        local_pipeline_roots={instrument: str(local)},
+    )
+    transport = LocalDeployment(tmp_path)
+    first = client._ensure_remote_context(transport, instrument, force=True)
+    active = root / "pipelines" / instrument / "CURRENT"
+    assert not (Path(first["pipeline_root"]).stat().st_mode & 0o222)
+    assert not (Path(first["runner"]).stat().st_mode & 0o222)
+    assert (root / "bin/runner.py").resolve() == Path(first["runner"])
+    (local / "config.json").write_text('{"new": true}')
+    assert client._ensure_remote_context(transport, instrument, force=False) == first
+    second = client._ensure_remote_context(transport, instrument, force=True)
+    assert second["revision"] != first["revision"]
+    assert active.read_text().strip() == second["revision"]
+    assert (Path(first["pipeline_root"]) / "config.json").read_text() == "{}"
+    assert client._ensure_remote_context(transport, instrument, force=True) == second
+    for name in (["runner.py", "wxt-init.sh"] if instrument == "wxt" else ["runner.py"]):
+        path = root / "bin" / name
+        saved = path.read_bytes()
+        path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        path.write_bytes(saved + b"\n")
+        with pytest.raises(RuntimeError, match=name):
+            client._ensure_remote_context(transport, instrument, force=False)
+        path.write_bytes(saved)
+    marker = root / "bin/runner.py.sha256"
+    marker.chmod(0o600)
+    marker.write_text("not-this-release")
+    with pytest.raises(RuntimeError, match="runner.py"):
+        client._ensure_remote_context(transport, instrument, force=False)
 
 
 def test_deployment_requires_an_explicit_local_checkout():
@@ -106,10 +148,28 @@ def test_deployment_requires_an_explicit_local_checkout():
         client._ensure_remote_context(None, "wxt", force=True)
 
 
-def test_pipeline_snapshot_removes_group_and_other_write_bits(tmp_path):
-    (tmp_path / "run_pipeline.py").write_text("print('ok')\n", encoding="utf-8")
-    transport = UploadTransport()
-    EPPipelineClient()._upload_pipeline(
-        transport, tmp_path, "/shared/pipelines/wxt/revision1", "revision1"
-    )
-    assert "chmod -R go-w,a+rX" in transport.command
+def test_interrupted_switch_restores_active_runner_and_snapshot(tmp_path, monkeypatch):
+    from eptools import client as module
+
+    root = tmp_path / "shared"
+    (root / "bin").mkdir(parents=True)
+    base = root / "pipelines" / "wxt"
+    base.mkdir(parents=True)
+    (base / "CURRENT").write_text("previous\n")
+    for name in ("runner.py", "runner.py.sha256", "wxt-init.sh", "wxt-init.sh.sha256"):
+        (root / "bin" / name).write_text("previous " + name)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / "config.json").write_text("{}")
+    activate = module._activate_snapshot
+
+    def interrupted(*args):
+        return activate(*args).replace('mv -Tf "$stage/runner.py.sha256"', 'exit 42\nmv -Tf "$stage/runner.py.sha256"')
+
+    monkeypatch.setattr(module, "_activate_snapshot", interrupted)
+    with pytest.raises(subprocess.CalledProcessError) as result:
+        EPPipelineClient()._upload_pipeline(LocalDeployment(tmp_path), checkout, str(base / "new"), "new")
+    assert result.value.returncode == 42
+    assert (base / "CURRENT").read_text() == "previous\n"
+    for name in ("runner.py", "runner.py.sha256", "wxt-init.sh", "wxt-init.sh.sha256"):
+        assert (root / "bin" / name).read_text() == "previous " + name

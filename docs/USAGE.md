@@ -2,7 +2,7 @@
 
 ## 四步提交和取回结果
 
-安装 `eptools` 并配置 SSH 后，只需使用 `EPPipelineClient`。以下示例使用虚构源和观测参数。提交时请换成实际值。
+升级到 `eptatools 0.5.0` 并配置 SSH 后，只需使用 `EPPipelineClient`。以下示例使用虚构源和观测参数。提交时请换成实际值。
 
 ```python
 from getpass import getpass
@@ -34,11 +34,89 @@ if state["state"] == "completed":
 | 流程 | 必填 EFXT 列 | 可空 EFXT 列 |
 | --- | --- | --- |
 | WXT | `name`、`obs_id`、`cmos_id`、`ra`、`dec`、`T0_GCN` | `pos_error`、`nH_Galactic`、`z`、`GRB`、`GBM_cover`、`auto_obs` |
-| FXT | `name`、`best_ra`、`best_dec`、`T0` | `nH_Galactic`、`z`、`auto_obs` |
+| FXT | `name`、`best_ra`、`best_dec`、`T0`、`nH_Galactic` | `z`、`auto_obs` |
 
-WXT 的 `obs_id` 和 `cmos_id` 可传等长列表；自主后随的源表按转动前、转动后的顺序排列，后两项仍须符合现有 CMOS14/37 约定。`auto_obs` 留空按普通观测处理。FXT 的 `nH_Galactic` 留空会原样传入源表，EFXT 在光谱拟合时采用 `0.0`；`z` 留空时采用该快照的拟合配置。FXT 数据中心凭据通过构造客户端时的 `ep_username`、`ep_password` 提供。
+WXT 的 `obs_id` 和 `cmos_id` 可传等长列表。自主后随的源表按转动前、转动后的观测号分组。旧版快照要求转动后使用 CMOS14 和 CMOS37，beta 快照使用输入指定的 CMOS。`auto_obs` 留空按普通观测处理。FXT beta 光谱拟合要求提供 `nH_Galactic`，旧版快照在缺省时采用 `0.0`。红移回退值来自该快照的拟合配置。FXT 数据中心凭据通过构造客户端时的 `ep_username`、`ep_password` 提供。
 
 重新打开 Python 后，可通过 `client.status(job_id, pipeline="wxt")` 和 `client.download(job_id, pipeline="wxt")` 继续。需要验证码或人工审核时，使用本手册相应章节的任务操作。
+
+### 直接使用 EFXT beta 的源和配置对象
+
+每次提交一个源。只安装公开客户端时，使用上面的 `parameters()` 和下面的 `config_overrides`。如果本机已有对应的 EFXT beta 包，也可直接传入它的原生源对象。两种方式在服务端使用相同的分析入口。
+
+```python
+from wxt_pipeline import WXTSource, WXTConfig
+
+wxt_source = WXTSource(
+    name="example-source", ra_deg=123.45, dec_deg=-12.3,
+    trigger_time="2000-01-01T00:00:00", observations=[("00000000001", "32")],
+)
+wxt_cfg = WXTConfig()
+wxt_cfg.timing.rebin.sn_threshold = 4.0
+wxt_job = client.submit(wxt_source, config=wxt_cfg)
+```
+
+FXT 需要已配置数据中心账号的客户端。每个示例会单独提交任务。
+
+```python
+from fxt_pipeline import FXTSource, FXTConfig
+
+fxt_source = FXTSource(
+    name="example-source", ra_deg=123.45, dec_deg=-12.3,
+    trigger_time="2000-01-01T00:00:00", nh_galactic_1e22=0.1,
+)
+fxt_cfg = FXTConfig()
+fxt_cfg.fit_all.default_z = 0.5
+fxt_job = client.submit(fxt_source, config=fxt_cfg)
+```
+
+### 覆盖 EFXT beta 的分析配置
+
+`submit()`、`submit_wxt()` 与 `submit_fxt()` 支持传入对应的 EFXT 配置对象。客户端只发送与本地对象默认值不同的设置。未提交的项采用服务端快照的默认值。
+
+同一任务只使用 `config` 和 `config_overrides` 中的一项。以下示例也适用于通过 `parameters()` 构造的源。键名和嵌套结构与部署快照的 `WXTConfig` 或 `FXTConfig` 一致。
+
+```python
+wxt_job = client.submit_wxt(
+    wxt_source,
+    config_overrides={"timing": {"rebin": {"sn_threshold": 4.0}}},
+)
+fxt_job = client.submit_fxt(
+    fxt_source,
+    config_overrides={"fit_all": {"default_z": 0.5}},
+)
+```
+
+配置值使用 JSON 可表示的类型，路径填写服务端运行环境中的字符串。任务输出目录由 runner 设置。FXT 凭据使用客户端的独立字段，pile-up 复核由 `review_pileup` 参数控制。服务器需要部署匹配的 runner 和 beta 快照，旧版快照会拒绝配置覆盖。WXT 后端默认选取与部署快照匹配的 Python 环境，普通用户无需指定解释器。
+
+### 查询默认配置与任务配置
+
+用 `--remote` 查看服务器当前部署版本的默认配置。用 `--job` 和任务 UUID 查看这次分析保存的配置。两个命令都使用对应服务器的 SSH 配置，只读访问，无需在本地安装 EFXT。省略这两个选项时查看本地已安装版本的默认值。
+
+```bash
+python -m eptools config wxt --remote
+python -m eptools config wxt --remote timing.rebin.sn_threshold
+python -m eptools config fxt --remote fit_all --names
+python -m eptools config wxt --job "$JOB_ID"
+python -m eptools config wxt --job "$JOB_ID" timing.rebin.sn_threshold
+python -m eptools config fxt --job "$JOB_ID" fit_all.default_z
+```
+
+将 `JOB_ID` 设为对应仪器的任务 UUID。参数名采用点号路径。省略参数名会列出全部名称和值，`--names` 只列名称，`--json` 输出 JSON。旧版 FXT 的 `fit_all.DEFAULT_Z` 也可写成 `fit_all.default_z`。
+
+在 Python 中直接取字典或单个值。以下示例使用已配置的客户端和 WXT 任务。
+
+```python
+defaults = client.config("wxt")
+threshold = client.config("wxt", "timing.rebin.sn_threshold")
+used = client.config("wxt", "timing.rebin.sn_threshold", job_id=job.job_id)
+settings = job.config()
+print(job.config("execution.num_procs"))
+```
+
+新版部署将默认值保存为 `defaults.json`。运行时会在合并默认值、任务覆盖和运行目录后写入 `artifacts/provenance/config.json`。WXT 区域审核后续跑会更新为分析阶段的配置，FXT 批准后沿用初次保存的配置。查询返回配置参数，拟合值和按源推导的量见各自的分析产物。凭据始终遮蔽。
+
+旧版从部署的 `config.json` 和任务的 `work/wxt.config.json` 或 `work/fxt.config.json` 读取。任务尚未生成配置或旧记录只有覆盖项时，查询会提示缺少完整配置。若希望显式提交与本地默认值相同的值，可使用 `config_overrides`。
 
 ## 1. 当前能力与边界
 
@@ -49,18 +127,18 @@ WXT 的 `obs_id` 和 `cmos_id` 可传等长列表；自主后随的源表按转�
 | Pipeline | SSH 名称 | 服务端环境 |
 |---|---|---|
 | WXT | `epserver` | 初始化 WXTDAS |
-| FXT | `server` | Docker 镜像 `ep-fxt-pipeline:v2.0`，基于 `fxtsoft:v2.0` 并配套 CALDB v2.0 |
+| FXT | `server` | Docker 镜像 `ep-fxt-pipeline:v2.0-eptatools-0.5.0`，基于 `fxtsoft:v2.0` 并配套 CALDB v2.0 |
 
 每个任务只处理一个源，并拥有独立 UUID、工作目录、日志、状态文件和结果清单。FXT 的 Level-1 原始下载默认不随最终结果同步；如确有需要，传入 `options={"include_raw": True}`。
 
-管理员负责配置服务器的读写权限和共享快照。普通用户提交时读取 `CURRENT`，任务保存在各自的目录。
+升级后请重启 Notebook 内核。0.4.0 客户端的 runner 校验会拒绝向新版部署提交。管理员负责配置服务器的读写权限和共享快照。普通用户提交时读取 `CURRENT`，任务保存在各自的目录。
 
-当前 WXT 自主后随适配器仍受旧 pipeline 限制：after 指向必须是同一个观测号的 CMOS14 和 CMOS37。原始 `sl_uf.evt` 不作为用户参数输入，而是由服务器根据 pre/after 观测号从 Level-1 自动寻找并校准。
+WXT 自主后随需要转动前、转动后两个不同的观测号。服务器根据观测号从 Level-1 寻找并校准原始 `sl_uf.evt`。旧版快照的转动后观测须包含 CMOS14 和 CMOS37。
 
 ## 2. 安装和 SSH 配置
 
 ```bash
-python -m pip install eptatools
+python -m pip install --upgrade eptatools
 ```
 
 Python 中用 `import eptools`。从源码安装时，可在仓库根目录运行 `python -m pip install -e .`。
@@ -133,7 +211,7 @@ print(state)
 | 状态 | 含义 | 下一步 |
 |---|---|---|
 | `awaiting_captcha` | FXT 登录需要验证码 | 下载验证码、调用 `provide_captcha()`，再次 `wait()` |
-| `needs_review` | WXT 区域或 FXT pile-up 需要人工审核 | 下载诊断文件、编辑审核文件、调用 `resume()` |
+| `needs_review` | WXT 区域或 FXT pile-up 需要人工审核 | 核对诊断图和建议，按对应任务类型调用 `resume()` |
 | `completed` | 完成 | 调用 `download()` |
 | `failed` | 失败 | 下载日志并检查 `message`/`error_type` |
 | `cancelled` | 已取消 | 不再恢复此任务 |
@@ -201,10 +279,10 @@ job = client.submit_wxt(source, clobber=True)
 用户只输入稳定指向观测：
 
 - `pre_pointed`：转动前的指向观测，可有一个或多个 CMOS，但必须属于同一观测号。
-- `post_pointed`：转动后的指向观测；当前旧 pipeline 必须正好是同一观测号的 CMOS14 和 CMOS37。
+- `post_pointed` 表示转动后的指向观测，使用同一观测号。旧版快照要求 CMOS14 和 CMOS37。
 - slew：不单独输入。服务器自动搜索 pre/after 观测号对应的 Level-1 `sl_uf.evt` 和 attitude 文件。
 
-example-source 示例；输入顺序可以任意，服务端会固定转换为 pre → after CMOS14 → after CMOS37：
+使用显式角色时，服务端先排列转动前观测，再排列转动后观测，beta 保留每一组内的输入顺序。通过 `obs_id` 和 `cmos_id` 列表输入时，第一组观测号视为转动前。请显式传入 `auto_obs=True`。
 
 ```python
 source = WXTSource(
@@ -257,7 +335,7 @@ if state["state"] == "completed":
 
 ## 7. FXT：普通源和自动 pile-up 判断
 
-FXT 查询数据中心需要源名、坐标和 T0。银河系吸收和红移可以缺失，拟合结果受 EFXT 回退值和配置影响。
+FXT 查询数据中心需要源名、坐标和 T0。beta 光谱拟合需要提供银河系吸收柱密度。红移的回退值由 EFXT 配置决定。
 
 ```python
 from eptools import FXTSource
@@ -279,40 +357,50 @@ state = job.wait()
 
 | 值 | 行为 |
 |---|---|
-| `if_bright` | 默认；亮源表非空时暂停，否则自动继续 |
+| `if_bright` | 默认，有区域调整建议时暂停 |
 | `always` | 总是在 `check_pileup` 后暂停 |
 | `never` | 不暂停；仅适用于已经验证审核规则的批处理 |
 
-## 8. FXT：验证码
+## 8. FXT 登录与验证码
+
+使用下面的交互方式时，登录成功会直接继续。数据中心要求验证时，Notebook 内联展示验证码，桌面终端打开图片并输出文件位置。无图形环境的终端可根据该路径查看图片。每张验证码最多等待 300 秒，超时后任务进入 `failed`。账号密码、验证码和登录状态均不随结果下载。
+
+```python
+state = job.wait(ask_captcha=True)
+```
+
+也可以传入一个接收本地 PNG 路径并返回用户输入的回调。默认 `job.wait()` 保留非交互行为，遇到验证码时返回 `awaiting_captcha`。下例适用于手动处理和重新连接。
 
 ```python
 state = job.wait()
-if state["state"] == "awaiting_captcha":
-    path = job.download("~/eptools-results/example-source/captcha")
-    # 查看 path/artifacts/captcha/ 中最新的 PNG
-    job.provide_captcha(input("验证码："))
+while state["state"] == "awaiting_captcha":
+    folder = job.download()
+    challenge = state.get("challenge_id")
+    print(folder / "artifacts/captcha" / (challenge + ".png") if challenge else folder)
+    job.provide_captcha(getpass("验证码："), challenge_id=challenge)
     state = job.wait()
 ```
 
-验证码文件会在服务端读取后删除。验证码失败时可能再次进入 `awaiting_captcha`，重复下载最新图片并提交即可。
-
-## 9. FXT：pile-up 审核和恢复
+## 9. FXT 堆积复核与续跑
 
 ```python
-state = job.wait()
+state = job.wait(ask_captcha=True)
 if state["state"] == "needs_review":
     review_dir = job.download()
-    # 查看 artifacts/review/pileup_check/
-    # 编辑 artifacts/review/obs_with_bright_source.csv
-    checked_csv = review_dir / "artifacts/review/obs_with_bright_source.csv"
-    job.resume(str(checked_csv))
-    state = job.wait()
-
-if state["state"] == "completed":
-    job.download()
+    print(review_dir / "artifacts/beta-result.json")
+    print(review_dir / "artifacts/data/pileup_check")
 ```
 
-审核 CSV 中的对象必须由稳定观测身份识别；不要仅根据易变化的行号判断。恢复后 pipeline 从亮源区域阶段继续，重新生成必要的圆形/环形区域及响应。
+按观测号、探测器和版本检查报告中的建议半径及诊断图。确认后运行以下代码。beta 使用保存的复核记录和配置直接续跑。
+
+```python
+job.resume()
+state = job.wait()
+if state["state"] == "completed":
+    print(job.download())
+```
+
+旧任务如使用 CSV 审核，核对 `artifacts/review/obs_with_bright_source.csv` 中的观测身份后，调用 `job.resume(str(checked_csv))`。已有任务仍可通过 `client.attach(job_id, pipeline="fxt")` 重新连接。
 
 ## 10. 部署、失败和安全检查
 
@@ -328,15 +416,21 @@ maintainer = EPPipelineClient(
 print(maintainer.deploy(("wxt", "fxt")))
 ```
 
-部署写入版本化快照和 `CURRENT` 标记。WXT 依赖应与服务器使用的 Python ABI 匹配，运行目录和依赖位置由管理员提供。
+使用干净的上游 beta 检出目录。部署先校验归档，在同一文件系统准备只读快照和按内容区分的启动脚本，再持锁切换 `CURRENT` 和脚本入口。只给维护账号共享软件目录的写权限，普通用户可读和执行。每个 SSH 用户在任务根目录下有独立的私有子目录。请保留旧快照、启动脚本和镜像，已有任务续跑时需要使用它们。
+
+WXT 管理员需在软件目录的 `envs/wxt-<revision>/bin/python` 提供 Python 3.10 或更新版本，安装上游包依赖和 WXTDAS 的 `wxtdetect` 需要的 `pyregion`、`scipy`、`pytz`。找不到该环境时使用已初始化 WXTDAS 的 `python3`。也可通过 `wxt_python` 指定服务器解释器。WXTDAS 和 CALDB 单独提供。任务独立设置可写的 HOME、缓存、临时目录和 XSELECT 历史目录。
+
+检查 WXTDAS 时要实际运行一次 `wxtdetect`。旧版绘图程序如同时传入 `LogNorm()` 和 `vmin/vmax`，新版 Matplotlib 会拒绝绘图。可在独立环境中为该程序配置兼容副本，保留原限值并使用 `norm="log"`。请保留原安装和校验记录。为避免 XSELECT 路径过长，后端会在用户私有任务目录下创建短临时路径，用完即清理。
 
 FXT 管理员需在 `server` 上先构建派生镜像，再部署配套的 runner。通过仓库根目录运行以下构建命令。
 
 ```bash
-docker build -f docker/fxt-pipeline.Dockerfile -t ep-fxt-pipeline:v2.0 docker
+docker build -f docker/fxt-pipeline.Dockerfile -t ep-fxt-pipeline:v2.0-eptatools-0.5.0 docker
 ```
 
 镜像基于 `fxtsoft:v2.0`，启动时加载 HEASoft。部署时使用配套的只读 CALDB。 [EP-FXT 版本说明](https://epfxt.ihep.ac.cn/ftl/das/latest)
+
+如果构建节点无法访问 GitHub Raw，可将同版本的 `xsect_tbabs_wilm.npz` 放在 Docker 构建上下文根目录。Dockerfile 优先读取该文件并校验 SHA‑256。默认使用 BaySpec 0.3.13 的截面表。 [BaySpec 0.3.13 截面表](https://github.com/jyangch/bayspec/blob/acedf0503fd91fe06c29009a4a46f36f25652a31/bayspec/docs/xsect/xsect_tbabs_wilm.npz)
 
 任务失败时：
 

@@ -19,18 +19,18 @@ Operate `eptools` through its public Python API while preserving the WXT/FXT sci
 
 - Normal WXT: require exactly one `WXTObservation(..., role="pointed")`.
 - Autonomous-follow-up WXT: provide stable `pre_pointed` and `post_pointed` observations only. Do not invent a separate slew observation; the server discovers Level-1 `sl_uf.evt` files.
-- Current legacy auto-followup: require one pre obsid and exactly post CMOS14 plus CMOS37 from one after obsid. Reject other layouts instead of applying the hard-coded branch.
+- Beta follow-up uses the supplied pre and post detectors from two observation IDs. Only legacy snapshots require post CMOS14 plus CMOS37. Check the actual source coverage and the selected background scaling for slew jobs.
 - FXT: require source name, coordinates, ISO UTC T0, and Galactic NH in `10^22 cm^-2`. Treat a missing redshift as an explicit scientific assumption because the downstream fitter may use a fallback.
 
 Read [references/case-matrix.md](references/case-matrix.md) when selecting parameters or handling a paused job.
 
 ## Submit and follow the state machine
 
-1. Construct one `EPPipelineClient`; use `HostProfile` when WXT and FXT need different keys.
-2. Submit one source per job with `submit_wxt` or `submit_fxt`.
-3. Call `wait()` and branch on its returned `state`:
-   - `awaiting_captcha`: call `download()`, inspect the newest captcha PNG, call `provide_captcha(code)`, then wait again.
-   - `needs_review`: download diagnostics, review the DS9 region or pile-up CSV, call `resume(review_file)`, then wait again.
+1. Use eptatools 0.5.0 for the beta deployment. Construct one `EPPipelineClient` with separate `HostProfile` entries when the two instruments need different keys.
+2. Submit one source per job. The client accepts native EFXT source/config objects or client parameters and dictionary overrides. Inspect server defaults with `client.config(pipeline)` and effective settings with `job.config()`.
+3. For interactive FXT use `wait(ask_captcha=True)`. Otherwise call `wait()` and branch on the returned state.
+   - `awaiting_captcha` requires the user to enter the code from the current image. Supply the corresponding challenge ID to `provide_captcha()` within 300 seconds.
+   - `needs_review` requires checking the downloaded diagnostics. Approve beta FXT recommendations via `resume()`. WXT accepts an optional DS9 background file. Only legacy FXT jobs use a review CSV.
    - `completed`: download and validate products.
    - `failed`: download logs and diagnose the named stage; do not label the source complete.
 4. Use `attach(job_id, pipeline=...)` to reconnect after restarting the local process.
@@ -42,7 +42,7 @@ Read [references/case-matrix.md](references/case-matrix.md) when selecting param
 - Follow the site administrator’s approval rules for writes, deployment, and test jobs. Treat the observation archive as read-only.
 - Leave `auto_deploy=False` for ordinary users. Only a maintainer with shared-directory write access should call `deploy()` or enable automatic deployment.
 - Verify SSH host keys; do not weaken Paramiko host-key policy to make a connection succeed.
-- Initialize WXTDAS for WXT. Run FXT with the configured container image and matching CALDB.
+- Initialize WXTDAS and an isolated Python 3.10+ runtime for WXT. Use job-local writable caches, PFILES and XSELECT history. For FXT verify the specified image, matching CALDB, and BaySpec absorption data.
 - Do not modify WXT/FXT scientific scripts merely to accommodate deployment. Change the eptools adapter unless the user explicitly authorizes a scientific-pipeline change.
 - Validate output manifests and scientific handoffs, not only process exit codes.
 - For WXT slew work, verify Level-1 events and attitude, calibrated columns, time references, GTIs, response holes, and segment ARFs.
