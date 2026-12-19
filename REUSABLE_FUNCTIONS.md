@@ -11,3 +11,4 @@
 | `_launcher_files()` / `_activate_snapshot()` | `src/eptools/client.py` | 校验并切换只读快照，固定任务启动脚本 | 否 |
 | `PipelineJob.wait()` / `PipelineJob.provide_captcha()` | `src/eptools/job.py` | 交互式等待、按挑战标识校验并回填验证码 | 否 |
 | `current_revision()` / `read_defaults()` / `read_job()` / `select()` / `describe()` | `src/eptools/config.py` | 读取和展示服务端默认配置及任务生效配置 | 否 |
+| `_terminal_image()` | `src/eptools/job.py` | 在 SSH 终端内按可用行列显示验证图片，支持彩色和纯文本终端 | 否 |

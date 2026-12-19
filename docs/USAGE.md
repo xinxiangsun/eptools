@@ -363,13 +363,43 @@ state = job.wait()
 
 ## 8. FXT 登录与验证码
 
-使用下面的交互方式时，登录成功会直接继续。数据中心要求验证时，Notebook 内联展示验证码，桌面终端打开图片并输出文件位置。无图形环境的终端可根据该路径查看图片。每张验证码最多等待 300 秒，超时后任务进入 `failed`。账号密码、验证码和登录状态均不随结果下载。
+交互发生在运行客户端的电脑上。登录成功会自动继续。只有数据中心要求验证码时才会提示输入。服务器对每张图片最多等待 300 秒，过期后任务进入 `failed`。最终结果不含账号密码、验证码和浏览器登录状态。
+
+| 客户端运行位置 | 查看和输入方式 |
+|---|---|
+| 自己的电脑 | 在本机配置两台处理服务器的 SSH 连接。桌面终端尝试打开图片，也会显示临时 PNG 的路径。 |
+| 通过 SSH 登录的远程电脑 | 在该电脑配置到处理服务器的 SSH 连接。使用交互终端或 `ssh -t`，图片在当前终端中显示，无需访问远程桌面。请勿将密码写进命令。 |
+| 远程 Jupyter | SSH 配置放在内核运行的电脑上，图片和输入框显示在当前浏览器中。请使用可信的 HTTPS 连接或 SSH 隧道。 |
+| 无终端的后台脚本 | `wait()` 和 `wait(ask_captcha=True)` 遇到验证时返回 `awaiting_captcha`，可在交互会话中按 ID 接回。 |
+
+使用 SSH 密钥时，可按下例提交上节的 `source`。EP 账号和密码只在提交时需要。提交后可清空客户端的 EP 登录字段，记录任务 ID 以便重新连接。
 
 ```python
+from getpass import getpass
+from eptools import EPPipelineClient
+
+client = EPPipelineClient(
+    ep_username=getpass("EP 数据中心用户名："),
+    ep_password=getpass("EP 数据中心密码："),
+)
+try:
+    job = client.submit(source)
+finally:
+    client.ep_username = client.ep_password = None
+print(job.job_id)
 state = job.wait(ask_captcha=True)
 ```
 
-也可以传入一个接收本地 PNG 路径并返回用户输入的回调。默认 `job.wait()` 保留非交互行为，遇到验证码时返回 `awaiting_captcha`。下例适用于手动处理和重新连接。
+断线、换电脑或后台作业需要人工验证时，使用同一处理服务器和 SSH 账号重新连接已有任务。只在一个会话中回答当前验证码，无需重复提交。
+
+```python
+job = EPPipelineClient().attach(input("任务 ID：").strip(), pipeline="fxt")
+state = job.wait(ask_captcha=True)
+```
+
+SSH 终端使用 Pillow 将 PNG 显示为彩色字符，设置 `NO_COLOR` 可使用灰度字符。图像太小时可放大终端后从另一交互会话重新连接，或在当前提示等待期间查看临时 PNG。自动提示结束后删除临时图片。共享终端和 Notebook 可能保留屏幕内容，请避免将验证码画面保存到日志或公开输出。
+
+也可以传入接收临时 PNG 路径并返回用户输入的回调。默认 `job.wait()` 保留非交互行为。下例适用于手动处理，手动下载的图片由调用方自行清理。
 
 ```python
 state = job.wait()

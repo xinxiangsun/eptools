@@ -1,6 +1,8 @@
 from pathlib import Path
 from contextlib import nullcontext
+import io
 import shlex
+import sys
 
 import pytest
 
@@ -30,6 +32,46 @@ def test_wait_returns_when_captcha_is_required(monkeypatch):
         lambda: {"state": "awaiting_captcha", "stage": "fxt_login"},
     )
     assert job.wait(poll_interval=0)["state"] == "awaiting_captcha"
+
+
+def test_background_wait_leaves_challenge_for_interactive_client(monkeypatch):
+    job = make_job()
+    state = {"state": "awaiting_captcha", "challenge_id": "c" * 32}
+    monkeypatch.setattr(job, "status", lambda: state)
+    monkeypatch.delitem(sys.modules, "ipykernel", raising=False)
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    assert job.wait(0, ask_captcha=True) == state
+
+
+@pytest.mark.parametrize("color", [True, False])
+def test_ssh_prompt_renders_locally_even_with_forwarded_display(tmp_path, monkeypatch, color):
+    from PIL import Image
+    from eptools.job import _prompt_captcha
+
+    class Console(io.StringIO):
+        encoding = "utf-8"
+
+    png = tmp_path / "challenge.png"
+    image = Image.new("RGB", (2, 3), "black")
+    image.putpixel((0, 1), (255, 255, 255))
+    image.save(png)
+    console = Console()
+    monkeypatch.setattr(sys, "stderr", console)
+    monkeypatch.delitem(sys.modules, "ipykernel", raising=False)
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("SSH_TTY", "/dev/pts/1")
+    monkeypatch.setenv("TERM", "xterm-256color" if color else "dumb")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr("webbrowser.open", lambda uri: pytest.fail("opened a remote browser"))
+    monkeypatch.setattr("eptools.job.getpass", lambda prompt: "typed-answer")
+    assert _prompt_captcha(png) == "typed-answer"
+    output = console.getvalue()
+    assert "typed-answer" not in output
+    if color:
+        assert "\033[38;2;0;0;0;48;2;255;255;255m▀" in output
+        assert output.count("\033[0m") == 2
+    else:
+        assert "\033[" not in output and "@@" in output
 
 
 def test_wait_returns_when_review_is_required(monkeypatch):

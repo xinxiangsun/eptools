@@ -75,7 +75,11 @@ no instrument pipeline or calibration database.
 
 FXT requires Galactic column density in units of 10²² cm⁻² and EP data-center
 credentials in addition to SSH access. Use `job.wait(ask_captcha=True)` to be
-prompted only if the login service requires it. Review the returned pile-up
+prompted only if the login service requires it. Remote Jupyter displays the
+image in the browser. Interactive SSH sessions display it in the terminal
+using Pillow. Background clients return `awaiting_captcha` so you can connect
+with `client.attach(job_id, pipeline="fxt")` from an interactive session
+under the same SSH account. Review the returned pile-up
 diagnostics before calling `job.resume()` to approve them. WXT background
 review accepts an optional DS9 region file.
 

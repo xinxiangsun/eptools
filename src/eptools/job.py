@@ -53,7 +53,9 @@ class PipelineJob:
 
         By default a login challenge returns awaiting_captcha. Pass True
         to prompt in a notebook or terminal, or a callable taking the local
-        PNG path and returning the user's answer. No prompt on normal logins.
+        PNG path and returning the user's answer. A headless SSH terminal
+        displays the challenge inline. Without a terminal or notebook the
+        default prompt returns awaiting_captcha for an interactive client.
         """
         started = time.monotonic()
         answered = None
@@ -63,6 +65,9 @@ class PipelineJob:
                 challenge = status.get("challenge_id")
                 if not challenge:  # Older runners expose images only via download().
                     return status
+                if not callable(ask_captcha) and "ipykernel" not in sys.modules:
+                    if not (sys.stdin and sys.stdin.isatty() and sys.stderr and sys.stderr.isatty()):
+                        return status
                 if challenge != answered:
                     image = self._captcha_image(challenge)
                     try:
@@ -81,17 +86,17 @@ class PipelineJob:
         if not re.fullmatch(r"[0-9a-f]{32}", challenge):
             raise ValueError("Invalid login challenge ID")
         relative = f"artifacts/captcha/{challenge}.png"
-        image = self.local_dir / relative
         with self._client._transport(self.host_alias) as transport:
             manifest = transport.get_json(posixpath.join(self.remote_dir, "manifest.json"))
             entry = next((item for item in manifest["files"] if item["path"] == relative), None)
             if entry is None:
                 raise RuntimeError("Login challenge expired or replaced")
-            transport.get_file(posixpath.join(self.remote_dir, relative), image)
-        image.chmod(0o600)
-        if _sha256(image) != entry["sha256"]:
+            data = transport.get_bytes(posixpath.join(self.remote_dir, relative))
+        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
             raise IOError("Captcha image checksum mismatch")
-        return image
+        with tempfile.NamedTemporaryFile(prefix="eptools-", suffix=".png", delete=False) as image:
+            image.write(data)
+        return Path(image.name)
 
     def provide_captcha(self, code: str, *, challenge_id: Optional[str] = None) -> None:
         """Answer the current EP login challenge without logging the code."""
@@ -167,16 +172,57 @@ class PipelineJob:
 
 
 def _prompt_captcha(image: Path) -> str:
-    """Show the current login image inline or in the desktop image viewer."""
+    """Display the challenge on the user's current interactive connection."""
     if "ipykernel" in sys.modules:
         from IPython.display import Image, display
         display(Image(filename=str(image)))
     else:
-        print(f"EP verification image: {image}")
-        if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or sys.platform in ("darwin", "win32"):
+        print(f"EP verification image: {image}", file=sys.stderr)
+        remote = os.environ.get("SSH_TTY") or os.environ.get("SSH_CONNECTION")
+        desktop = os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY") or sys.platform in ("darwin", "win32")
+        opened = False
+        if desktop and not remote:
             import webbrowser
-            webbrowser.open(image.as_uri())
+            try:
+                opened = webbrowser.open(image.as_uri())
+            except webbrowser.Error:
+                opened = False
+        if not opened:
+            _terminal_image(image)
     return getpass("EP verification code: ")
+
+
+def _terminal_image(path: Path) -> None:
+    """Render a PNG for a human reader, using two image rows per terminal row."""
+    from PIL import Image
+
+    try:
+        columns, lines = os.get_terminal_size(sys.stderr.fileno())
+    except (AttributeError, OSError):
+        columns, lines = 80, 24
+    bounds = max(1, (columns or 80) - 1), max(2, ((lines or 24) - 5) * 2)
+    with Image.open(path, formats=["PNG"]) as original:
+        original.thumbnail(bounds, Image.Resampling.LANCZOS)
+        rgba = original.convert("RGBA")
+        image = Image.new("RGB", rgba.size, "white")
+        image.paste(rgba, mask=rgba.getchannel("A"))
+    color = (os.environ.get("TERM") not in ("dumb", "vt100") and "NO_COLOR" not in os.environ
+             and (sys.stderr.encoding or "").lower() in ("utf8", "utf-8"))
+    if not color:
+        ramp = "@%#*+=-:. "
+        gray = image.convert("L").resize((image.width, (image.height + 1) // 2), Image.Resampling.BOX)
+        for y in range(gray.height):
+            print("".join(ramp[gray.getpixel((x, y)) * len(ramp) // 256] for x in range(gray.width)),
+                  file=sys.stderr)
+        return
+    pixels = image.load()
+    for y in range(0, image.height, 2):
+        row = []
+        for x in range(image.width):
+            top = pixels[x, y]
+            bottom = pixels[x, min(y + 1, image.height - 1)]
+            row.append("\033[38;2;%d;%d;%d;48;2;%d;%d;%dm▀" % (top + bottom))
+        print("".join(row) + "\033[0m", file=sys.stderr)
 
 
 def _sha256(path: Path) -> str:
