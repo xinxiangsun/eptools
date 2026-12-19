@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import os
 import posixpath
@@ -11,7 +12,6 @@ import sys
 import tempfile
 import time
 import uuid
-from getpass import getpass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Union
 
@@ -173,9 +173,11 @@ class PipelineJob:
 
 def _prompt_captcha(image: Path) -> str:
     """Display the challenge on the user's current interactive connection."""
+    handle = None
     if "ipykernel" in sys.modules:
         from IPython.display import Image, display
-        display(Image(filename=str(image)))
+        # Send image bytes to the notebook frontend, even on a different host.
+        handle = display(Image(data=image.read_bytes(), format="png"), display_id=True)
     else:
         print(f"EP verification image: {image}", file=sys.stderr)
         remote = os.environ.get("SSH_TTY") or os.environ.get("SSH_CONNECTION")
@@ -189,7 +191,12 @@ def _prompt_captcha(image: Path) -> str:
                 opened = False
         if not opened:
             _terminal_image(image)
-    return getpass("EP verification code: ")
+    try:
+        # IPykernel routes getpass to the active frontend for each cell.
+        return getpass.getpass("EP verification code: ")
+    finally:
+        if handle is not None:
+            handle.update({"text/plain": "EP verification image cleared."}, raw=True)
 
 
 def _terminal_image(path: Path) -> None:

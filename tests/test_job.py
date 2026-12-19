@@ -63,7 +63,7 @@ def test_ssh_prompt_renders_locally_even_with_forwarded_display(tmp_path, monkey
     monkeypatch.setenv("TERM", "xterm-256color" if color else "dumb")
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr("webbrowser.open", lambda uri: pytest.fail("opened a remote browser"))
-    monkeypatch.setattr("eptools.job.getpass", lambda prompt: "typed-answer")
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "typed-answer")
     assert _prompt_captcha(png) == "typed-answer"
     output = console.getvalue()
     assert "typed-answer" not in output

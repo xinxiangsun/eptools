@@ -28,7 +28,7 @@ Read [references/case-matrix.md](references/case-matrix.md) when selecting param
 
 1. Use eptatools 0.5.0 for the beta deployment. Construct one `EPPipelineClient` with separate `HostProfile` entries when the two instruments need different keys.
 2. Submit one source per job. The client accepts native EFXT source/config objects or client parameters and dictionary overrides. Inspect server defaults with `client.config(pipeline)` and effective settings with `job.config()`.
-3. For interactive FXT use `wait(ask_captcha=True)`. Remote Jupyter displays the challenge in the browser and an interactive SSH terminal displays it inline. A background process can hand off `awaiting_captcha` via the job ID to an interactive client using the same SSH account. Avoid logging the image or answer.
+3. For interactive FXT use `wait(ask_captcha=True)`. Remote Jupyter displays the challenge in VS Code or the browser. Configure SSH on the Python kernel host. An interactive SSH terminal displays the image inline. A background process can hand off `awaiting_captcha` via the job ID to an interactive client using the same SSH account. Avoid logging the image or answer.
    - `awaiting_captcha` requires the user to enter the code from the current image. Supply the corresponding challenge ID to `provide_captcha()` within 300 seconds.
    - `needs_review` requires checking the downloaded diagnostics. Approve beta FXT recommendations via `resume()`. WXT accepts an optional DS9 background file. Only legacy FXT jobs use a review CSV.
    - `completed`: download and validate products.

@@ -176,12 +176,12 @@ client = EPPipelineClient(
             password=getpass("FXT 服务器密码："),
         ),
     },
-    ep_username=input("EP 数据中心用户名："),
+    ep_username=getpass("EP 数据中心用户名："),
     ep_password=getpass("EP 数据中心密码："),
 )
 ```
 
-以上就是普通用户的配置方式；只要管理员已经完成共享部署，本地只需要安装 `eptools`、配置 SSH 登录和提供源参数。FXT 下载时再提供 EP 数据中心账号密码。
+管理员完成共享部署后，在运行客户端的环境中安装 `eptatools`、配置 SSH 登录并提供源参数。FXT 下载时再提供 EP 数据中心账号密码。
 
 如果两台服务器使用相同账号、密码或密钥，也可以使用简写：
 
@@ -189,12 +189,12 @@ client = EPPipelineClient(
 client = EPPipelineClient(
     ssh_username=input("SSH 用户名："),
     ssh_password=getpass("SSH 密码："),
-    ep_username=input("EP 数据中心用户名："),
+    ep_username=getpass("EP 数据中心用户名："),
     ep_password=getpass("EP 数据中心密码："),
 )
 ```
 
-SSH 密钥与密码用于登录服务器；`ep_username`、`ep_password` 只用于 FXT 数据中心下载。不要把真实密码写进脚本、Notebook、Git 或任务参数文件。建议在运行时通过 `getpass` 或密码管理器传入。
+SSH 密钥与密码用于登录服务器。`ep_username`、`ep_password` 只用于 FXT 数据中心下载。不要把真实密码写进脚本、Notebook、Git 或任务参数文件。建议在运行时通过 `getpass` 或密码管理器传入。
 
 ## 3. 通用任务生命周期
 
@@ -369,10 +369,13 @@ state = job.wait()
 |---|---|
 | 自己的电脑 | 在本机配置两台处理服务器的 SSH 连接。桌面终端尝试打开图片，也会显示临时 PNG 的路径。 |
 | 通过 SSH 登录的远程电脑 | 在该电脑配置到处理服务器的 SSH 连接。使用交互终端或 `ssh -t`，图片在当前终端中显示，无需访问远程桌面。请勿将密码写进命令。 |
-| 远程 Jupyter | SSH 配置放在内核运行的电脑上，图片和输入框显示在当前浏览器中。请使用可信的 HTTPS 连接或 SSH 隧道。 |
+| VS Code 本地或 Remote‑SSH 中的 Jupyter | 在 Notebook 右上角选择装有 `eptatools` 的 Python 内核。图片在当前单元格输出，账号、密码和验证码由 VS Code 的输入框接收。 |
+| 浏览器中的远程 Jupyter | 图片和输入框在当前浏览器中显示。请使用可信的 HTTPS 连接或 SSH 隧道。 |
 | 无终端的后台脚本 | `wait()` 和 `wait(ask_captcha=True)` 遇到验证时返回 `awaiting_captcha`，可在交互会话中按 ID 接回。 |
 
-使用 SSH 密钥时，可按下例提交上节的 `source`。EP 账号和密码只在提交时需要。提交后可清空客户端的 EP 登录字段，记录任务 ID 以便重新连接。
+本地和远程 Notebook 使用相同代码。处理服务器的 SSH 配置要放在运行 Python 内核的电脑上，下载结果也保存在该电脑。可用 `import socket, sys` 和 `print(socket.gethostname(), sys.executable)` 确认。使用 VS Code Remote‑SSH 连接台式机时，如果选用了台式机的内核，则台式机应能通过 SSH 连接处理服务器。验证码以图片内容传到编辑器，无需打开台式机的图形界面。参见 [VS Code 的 Jupyter 指南](https://code.visualstudio.com/docs/datascience/jupyter-notebooks) 和 [Jupyter 输入协议](https://jupyter-client.readthedocs.io/en/stable/messaging.html#messages-on-the-stdin-router-dealer-channel)。
+
+使用 SSH 密钥时，可在第一个单元格提交上节的 `source`。EP 账号和密码只在提交时需要。提交后可清空客户端的 EP 登录字段，记录任务 ID 以便重新连接。
 
 ```python
 from getpass import getpass
@@ -387,6 +390,11 @@ try:
 finally:
     client.ep_username = client.ep_password = None
 print(job.job_id)
+```
+
+在第二个单元格等待。提交成功后，只重跑这个单元格即可继续等待。
+
+```python
 state = job.wait(ask_captcha=True)
 ```
 
